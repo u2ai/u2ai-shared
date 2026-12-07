@@ -17,7 +17,7 @@
 import { fork } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FRAME, createFrame, isFrame } from '../cli/protocol.js';
+import { WORKER_FRAME, createWorkerFrame, isWorkerFrame } from '../cli/protocol.js';
 import { createLineReader } from '../utils/child-log.js';
 
 /**
@@ -73,7 +73,7 @@ export function createWorkerClient({
     const finished = new Promise((resolve) => { resolveExit = resolve; });
 
     child.on('message', (frame) => {
-        if (!isFrame(frame)) {
+        if (!isWorkerFrame(frame)) {
             onError(new Error(`The worker sent an invalid protocol frame: ${JSON.stringify(frame)}`));
             return;
         }
@@ -103,7 +103,7 @@ export function createWorkerClient({
         send(type, payload = {}) {
             if (!child.connected) return false;
             try {
-                child.send(createFrame(type, payload));
+                child.send(createWorkerFrame(type, payload));
                 return true;
             } catch (error) {
                 onError(error);
@@ -117,7 +117,7 @@ export function createWorkerClient({
          * @returns {boolean}
          */
         steer(text) {
-            return this.send(FRAME.input, { text: String(text ?? '') });
+            return this.send(WORKER_FRAME.input, { text: String(text ?? '') });
         },
 
         /**
@@ -127,7 +127,7 @@ export function createWorkerClient({
          * @returns {boolean}
          */
         answer(id, text) {
-            return this.send(FRAME.answer, { id: String(id ?? ''), text: String(text ?? '') });
+            return this.send(WORKER_FRAME.answer, { id: String(id ?? ''), text: String(text ?? '') });
         },
 
         /**
@@ -137,7 +137,7 @@ export function createWorkerClient({
          * @returns {boolean}
          */
         command(name, target = null) {
-            return this.send(FRAME.command, { name: String(name ?? ''), target });
+            return this.send(WORKER_FRAME.command, { name: String(name ?? ''), target });
         },
 
         /**

@@ -58,6 +58,19 @@ export function hashValue(value) {
  * @returns {string}
  * @ai.hint pure
  */
+/**
+ * The hash of the bytes.
+ *
+ * **Это не то же самое, что `hashBytes` из блобов.** Там байты — это `Uint8Array`, а
+ * здесь может быть строка: `Buffer.from` берёт её как UTF-8, а `new Uint8Array` от
+ * строки не берёт ничего — и хэш получается от пустого буфера. Журнал ищет свой ответ
+ * по этому хэшу, и не находит его никогда.
+ *
+ * @param {Uint8Array|string} bytes
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
 export function hashBytes(bytes) {
     return createHash('sha256').update(Buffer.from(bytes ?? [])).digest('hex');
 }

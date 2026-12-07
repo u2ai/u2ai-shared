@@ -33,6 +33,18 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
  * @exports
  * @ai.hint pure
  */
+/**
+ * The hash of the bytes.
+ *
+ * **Это не то же самое, что `hashBytes` журнала.** Здесь байты — это `Uint8Array`, и
+ * строка не берётся вовсе: `new Uint8Array('текст')` даёт пустой буфер, и хэш получается
+ * от пустоты. Журнал берёт строку как UTF-8 — и его хэш другой.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
 export function hashBytes(bytes) {
     const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? []);
     return createHash('sha256').update(data).digest('hex');

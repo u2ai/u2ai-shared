@@ -10,17 +10,17 @@
  *
  * @depends none
  * @usedBy cli/worker, tui/worker-client
- * @exports PROTOCOL_VERSION, FRAME, createFrame, isFrame
+ * @exports WORKER_PROTOCOL_VERSION, WORKER_FRAME, createWorkerFrame, isWorkerFrame
  * @ai.tags cli, worker, protocol
  */
 
 import { randomUUID } from 'node:crypto';
 
 /** The version of the protocol between the worker and the shell. */
-export const PROTOCOL_VERSION = 1;
+export const WORKER_PROTOCOL_VERSION = 1;
 
 /** The kinds of frame of the protocol. */
-export const FRAME = Object.freeze({
+export const WORKER_FRAME = Object.freeze({
     ready: 'ready',
     event: 'event',
     question: 'question',
@@ -40,10 +40,10 @@ export const FRAME = Object.freeze({
  * @exports
  * @ai.hint pure
  */
-export function createFrame(type, payload = {}) {
+export function createWorkerFrame(type, payload = {}) {
     const kind = String(type ?? '').trim();
-    if (!Object.hasOwn(FRAME, kind)) throw new Error(`Unknown protocol frame: ${kind || '(empty)'}.`);
-    return { v: PROTOCOL_VERSION, type: kind, ...payload };
+    if (!Object.hasOwn(WORKER_FRAME, kind)) throw new Error(`Unknown protocol frame: ${kind || '(empty)'}.`);
+    return { v: WORKER_PROTOCOL_VERSION, type: kind, ...payload };
 }
 
 /**
@@ -53,13 +53,13 @@ export function createFrame(type, payload = {}) {
  * @exports
  * @ai.hint pure
  */
-export function isFrame(value) {
+export function isWorkerFrame(value) {
     return Boolean(value)
         && typeof value === 'object'
         && !Array.isArray(value)
-        && Number(value.v) === PROTOCOL_VERSION
+        && Number(value.v) === WORKER_PROTOCOL_VERSION
         && typeof value.type === 'string'
-        && Object.hasOwn(FRAME, value.type);
+        && Object.hasOwn(WORKER_FRAME, value.type);
 }
 
 /**

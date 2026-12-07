@@ -100,7 +100,6 @@ export * from './cli/stdio.js';
 export * from './cli/input-state.js';
 export * from './config/merge.js';
 export * from './openai/chat.js';
-export * from './openai/completions.js';
 export * from './openai/http.js';
 export * from './openai/sse.js';
 export * from './openai/log.js';

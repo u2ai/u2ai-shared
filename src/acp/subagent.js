@@ -292,4 +292,3 @@ export function createSubagentBridge({
     };
 }
 
-export { isRecord };
