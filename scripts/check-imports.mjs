@@ -5,17 +5,20 @@
  * @purpose Check that every import of the shared package names what the shared package has.
  *
  *   The migration rewrote the paths of the imports. A path is not enough: the **names**
- *   must be there too. An import of a name that the shared module does not export is a
+ *   must be there too. An import of a name that the shared package does not export is a
  *   `SyntaxError` at the moment the module is loaded — and the module is loaded by the
  *   test, not by the eye.
  *
  *   So the script loads the shared package, reads every import of it in the packages of
  *   the house, and reports the names that are not exported.
  *
+ *   It also checks the **relative** imports of the packages: an import of a file that is
+ *   gone is a `SyntaxError` too, and it is the same kind of mistake.
+ *
  * @depends node:fs/promises, node:path, node:url
  */
 
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -41,8 +44,23 @@ async function filesOf(dir) {
     return files;
 }
 
-/** The pattern of an import of the shared package. */
+/**
+ * The pattern of an import of the shared package.
+ *
+ * The **dynamic** imports count too: `await import('@u2ai/shared/code-mode')` names the
+ * module just as the static import does, and a name that the module does not export is a
+ * `SyntaxError` at the moment the code runs — not at the moment it is read.
+ */
 const pattern = /import\s*\{([^}]*)\}\s*from\s*'@u2ai\/shared\/([a-z0-9-]+)'/g;
+const dynamicPattern = /import\(\s*'@u2ai\/shared\/([a-z0-9-]+)'\s*\)/g;
+
+/**
+ * The pattern of a relative import of the packages.
+ *
+ * Only the **statements** count: a path inside a string of the code — the name of a file
+ * the program writes — is not an import, and the file behind it is not there on purpose.
+ */
+const relative = /^\s*(?:import|export)[^'"\n]*from\s*'(\.\.?\/[^']+)'/gm;
 
 /** The exports of every entry of the shared package, loaded once. */
 const exportsOf = new Map();
@@ -67,21 +85,39 @@ async function exportsOfEntry(name) {
 
 let broken = 0;
 for (const pkg of PACKAGES) {
-    for (const dir of ['src', 'test']) {
-        for (const file of await filesOf(path.join(house, pkg, dir))) {
+    const dir = path.join(house, pkg);
+    for (const sub of ['src', 'test', 'bin']) {
+        for (const file of await filesOf(path.join(dir, sub))) {
             const text = await readFile(file, 'utf8');
+            const where = `${pkg}/${path.relative(dir, file).replace(/\\/g, '/')}`;
             for (const match of text.matchAll(pattern)) {
                 const names = match[1].split(',').map((item) => item.trim().split(/\s+as\s+/)[0].trim()).filter(Boolean);
                 const entry = match[2];
                 const available = await exportsOfEntry(entry);
                 for (const name of names) {
                     if (available.has(name)) continue;
-                    console.error(`${pkg}/${path.relative(path.join(house, pkg), file)}: '${name}' is not exported by @u2ai/shared/${entry}`);
+                    console.error(`${where}: '${name}' is not exported by @u2ai/shared/${entry}`);
                     broken += 1;
                 }
+            }
+            // The dynamic imports: the entry itself must be there.
+            for (const match of text.matchAll(dynamicPattern)) {
+                const entry = match[1];
+                const available = await exportsOfEntry(entry);
+                if (!available.has('!ERROR')) continue;
+                console.error(`${where}: @u2ai/shared/${entry} does not load`);
+                broken += 1;
+            }
+            // The relative imports: the file behind them must be there.
+            for (const match of text.matchAll(relative)) {
+                const target = path.resolve(path.dirname(file), match[1]);
+                const there = await stat(target).then((info) => info.isFile()).catch(() => false);
+                if (there) continue;
+                console.error(`${where}: ${match[1]} is not there`);
+                broken += 1;
             }
         }
     }
 }
-console.log(broken ? `${broken} broken import(s).` : 'every import of the shared package names what it has.');
+console.log(broken ? `${broken} broken import(s).` : 'every import of the house names what it has.');
 process.exit(broken ? 1 : 0);

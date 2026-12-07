@@ -1,6 +1,6 @@
 /**
- * @file src/code/code-repair.js
- * @module code/code-repair
+ * @file src/agent/code-repair.js
+ * @module agent/code-repair
  * @purpose The law of three attempts: the model repairs the program that failed.
  *
  *   A program of Code Mode may fail. It may have a typo, it may call a tool that does not
