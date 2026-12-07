@@ -20,12 +20,19 @@ This package is the **one place** where they live now.
 |---|---|
 | `src/code/` | **Code Mode**: the sandbox where a program of the model runs, the bridge to the tools, the libraries, the cache of the programs, the repair of a failed program, the virtual file system |
 | `src/memory/` | **The memory of the house**: the shared block between a parent and a worker, the frames of the protocol, the transport of the worker |
-| `src/fs/` | **The file systems**: the RAM-FS, the shared byte cache, the block of memory, the access as a facility of Code Mode |
+| `src/fs/` | **The file systems**: the RAM-FS, the shared byte cache, the block of memory, the rules of the paths, the files, the commands, the backends (disk and memory), the access as a facility of Code Mode |
+| `src/acp/` | **The protocol of the agent**: the protocol, the session, the server, the rights, the terminal, the tools, the proxy, the house |
+| `src/assets/` | **The store of the house**: the blobs, the database, the paths, the tags, the auto-tags, the tools |
+| `src/media/` | **The media**: the size of a picture, APNG, the animation, the facade of the media for a program, the rule of the data URLs, the words about the pictures |
+| `src/tui/` | **The shell of the house**: the state of the dashboard, the render, the application — the best version of them, the one of the webdev |
+| `src/model/` | **The models**: the profiles (the limits of the cards of the vendors) and the references to them |
+| `src/cli/` | **The CLI**: the protocol of the output, the clean text, the state of the input |
+| `src/openai/` | **The API**: the transport, the parser of SSE, the chat, the completions, the journal, the log |
 | `src/formats/` | **The parser of the house**: JSON, JSON5, JSON6, JSOX, TOON, YAML |
 | `src/tools/` | **The catalogue of the tools** that mean the same in every package |
 | `src/house/` | **The law of the house**: where a run puts what it makes, and the contract of the project |
-| `src/media/` | **The rule of the data URLs**: how a picture or a document reaches the model, and the words about it |
 | `src/utils/` | The small things: the log of the bridges |
+| `src/config/` | The merging of the config |
 
 ## How a package uses it
 
@@ -90,13 +97,22 @@ business of the package stays in the package:
 
 - `agent/code-mode.js` — the **tool**, the note and the **formula of the budget** of the
   package. The sandbox moves; the budget of the role does not. `u2ai-measurer` and
-  `u2ai-decomposer` have their own budget, and it stays theirs.
+  `u2ai-decomposer` have their own budget, and it stays theirs (`readShare`,
+  `writeCurve`).
 - `agent/tools.js` — the tools of the package. The common catalogue moves; the tools of
   the package do not.
 - `agent/worker.js` — the worker of the package and its tools.
-- `access/facility.js` of `u2ai-subagent` — the sub-agent does not open the files of the
-  project by itself, it works on the primitives of `access/fs.js`, and its rules of the
-  paths are its own.
+- `tui/cli.js` and `tui/worker-client.js` — the entry of the CLI and the path of the
+  worker of the package.
+- `agent/paths.js` — **the words of the refusal are the language of the package**. The
+  rules of the paths are the law of the house, and they live in `fs/paths.js`.
+- `openai/http.js` and `openai/chat.js` of the server — its layer of the API knows more
+  than the transport of the house: the normalization of the base URL, the headers, the
+  delay of the retry, the error of the API, the fields the gateway refuses.
+- `access/fs.js` of the sub-agent — the sub-agent does not open the files of the project
+  by itself; it works on the primitives of its own `access/fs.js`.
+- `config/parser.js` of the measurer and the decomposer — it is bound to the `defaults.js`
+  and the `constants.js` of its package.
 
 ## The safety net
 
@@ -115,11 +131,15 @@ thing: it changes the budget of a turn, and the budget of a turn costs money.
 npm run check          # every file of the package is parsed
 npm test               # the tests of the shared package
 npm run check:house    # the tests of every package of the house
-npm run check:imports  # every import of the shared package names what it has
-npm run check:paths    # every relative import of the house points at a file that is there
+npm run check:imports  # every import names what it has, and every relative import points at a file that is there
+npm run check:paths    # the same, for the paths of the packages
+npm run duplicates     # how many copies the house still keeps
 ```
 
-The two last checks exist because a path is not enough: an import of a name that the
+The last checks exist because «the path is there» is not enough: an import of a name
+that the shared package does not export is a `SyntaxError` at the moment the module is
+loaded — and the module is loaded by the test, not by the eye. And the duplicates are the
+measure of the work: the house kept **122** copies, and it keeps **one** now.
 shared package does not export is a `SyntaxError` at the moment the module is loaded — and
 the module is loaded by the test, not by the eye.
 

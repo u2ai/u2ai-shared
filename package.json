@@ -131,6 +131,7 @@
     "check:house": "node scripts/check-house.mjs",
     "check:imports": "node scripts/check-imports.mjs",
     "check:paths": "node scripts/check-paths.mjs",
+    "duplicates": "node scripts/find-duplicates.mjs",
     "link": "node scripts/link-packages.mjs",
     "link:deps": "node scripts/link-deps.mjs",
     "sync": "node scripts/sync-shared.mjs"
