@@ -58,3 +58,4 @@ export * from './house/house.js';
 export * from './media/data-urls.js';
 export * from './media/vision.js';
 export * from './utils/child-log.js';
+export * from './model/profiles.js';

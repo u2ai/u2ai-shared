@@ -28,6 +28,7 @@
     "./data-urls": "./src/media/data-urls.js",
     "./vision": "./src/media/vision.js",
     "./child-log": "./src/utils/child-log.js",
+    "./model": "./src/model/profiles.js",
     "./package.json": "./package.json"
   },
   "bin": {},
