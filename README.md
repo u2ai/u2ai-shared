@@ -54,6 +54,35 @@ into `u2ai-webdev`, `u2ai-server` and `u2ai-images`. The script that does it:
 node scripts/link-packages.mjs
 ```
 
+## The dependencies of the shared package
+
+The shared package needs **five** packages to work: the parsers of the formats —
+`@toon-format/toon`, `json-6`, `json5`, `jsox`, `yaml`.
+
+Everything else is **optional** and loaded lazily, and the facade says honestly what it
+does not have:
+
+| Library | What it gives |
+|---|---|
+| `canvas` | the drawing of a picture from a program |
+| `sharp` | the reading and the resizing of a picture |
+| `pixelmatch`, `pngjs` | the comparison of two pictures |
+| `culori` | the colours and their spaces |
+| `ml-matrix`, `gl-matrix` | the matrices and the vectors |
+| `openvector` | the tracing of a raster into a vector |
+| `@imagemagick/magick-wasm` | the wasm of ImageMagick |
+| `@stdlib/math-base-special-*` | the special functions of the mathematics |
+
+The dependencies of the shared package are taken from the packages of the house, which
+already have them — a junction in `node_modules`, the same way the packages take each
+other. The script is idempotent, and it never takes the same dependency from two
+packages: two copies of one library is the lesson the house already paid with the data
+URLs.
+
+```sh
+node scripts/link-deps.mjs
+```
+
 ## The rule of the move
 
 **Only the module that is the same in every package moves.** The module that carries the

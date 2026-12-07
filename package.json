@@ -52,6 +52,7 @@
     "check:imports": "node scripts/check-imports.mjs",
     "check:paths": "node scripts/check-paths.mjs",
     "link": "node scripts/link-packages.mjs",
+    "link:deps": "node scripts/link-deps.mjs",
     "sync": "node scripts/sync-shared.mjs"
   },
   "files": [
@@ -70,15 +71,9 @@
   "license": "MIT",
   "dependencies": {
     "@toon-format/toon": "^4.4.0",
-    "culori": "^4.0.2",
-    "gl-matrix": "^3.4.4",
     "json-6": "^1.1.7",
     "json5": "^2.2.3",
     "jsox": "^1.2.128",
-    "ml-matrix": "^6.15.1",
-    "pixelmatch": "^8.0.0",
-    "pngjs": "^7.0.0",
-    "sharp": "^0.35.6",
     "yaml": "^2.9.1"
   },
   "optionalDependencies": {
@@ -86,7 +81,15 @@
     "@stdlib/math-base-special-erf": "^0.2.6",
     "@stdlib/math-base-special-erfc": "^0.2.5",
     "@stdlib/math-base-special-gamma": "^0.3.1",
-    "@stdlib/math-base-special-gammaln": "^0.3.1"
+    "@stdlib/math-base-special-gammaln": "^0.3.1",
+    "canvas": "^4.0.0-rc3",
+    "culori": "^4.0.2",
+    "gl-matrix": "^3.4.4",
+    "ml-matrix": "^6.15.1",
+    "openvector": "^0.1.7",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
+    "sharp": "^0.35.6"
   },
   "allowScripts": {
     "canvas@3.2.3": true,
