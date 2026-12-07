@@ -1,14 +1,36 @@
 {
   "name": "@u2ai/shared",
   "version": "0.3.0-alpha",
-  "description": "Shared data/code/base for other U2AI components.",
+  "description": "The common base of the house of U2AI: Code Mode, the shared memory, the protocol, the ramdisk, the formats and the catalogue of the tools.",
   "type": "module",
-  "main": "./index.js",
+  "main": "./src/index.js",
   "exports": {
-    ".": "./index.js"
+    ".": "./src/index.js",
+    "./code-mode": "./src/code/code-mode.js",
+    "./code-libraries": "./src/code/code-libraries.js",
+    "./code-cache": "./src/code/code-cache.js",
+    "./code-repair": "./src/code/code-repair.js",
+    "./code-span": "./src/code/code-span.js",
+    "./code-math": "./src/code/code-math.js",
+    "./code-pixels": "./src/code/code-pixels.js",
+    "./code-colors": "./src/code/code-colors.js",
+    "./code-formats": "./src/code/code-formats.js",
+    "./code-vfs": "./src/code/code-vfs.js",
+    "./shared": "./src/memory/shared.js",
+    "./protocol": "./src/memory/protocol.js",
+    "./worker": "./src/memory/worker.js",
+    "./ramdisk": "./src/fs/ramdisk.js",
+    "./facility": "./src/fs/facility.js",
+    "./formats": "./src/formats/formats.js",
+    "./model-format": "./src/formats/model-format.js",
+    "./tools": "./src/tools/catalog.js",
+    "./house": "./src/house/house.js",
+    "./data-urls": "./src/media/data-urls.js",
+    "./vision": "./src/media/vision.js",
+    "./child-log": "./src/utils/child-log.js",
+    "./package.json": "./package.json"
   },
-  "bin": {
-  },
+  "bin": {},
   "repository": {
     "type": "git",
     "url": "git+https://github.com/u2re-space/u2ai-shared.git"
@@ -24,17 +46,30 @@
     "access": "public"
   },
   "scripts": {
+    "test": "node --test --test-timeout=60000 \"test/*.test.js\"",
+    "check": "node scripts/check-syntax.mjs",
+    "check:house": "node scripts/check-house.mjs",
+    "check:imports": "node scripts/check-imports.mjs",
+    "check:paths": "node scripts/check-paths.mjs",
+    "link": "node scripts/link-packages.mjs",
+    "sync": "node scripts/sync-shared.mjs"
   },
   "files": [
+    "src",
+    "scripts",
     "README.md"
   ],
   "keywords": [
+    "shared",
+    "code-mode",
+    "sandbox",
+    "shared-memory",
+    "ramdisk",
+    "house"
   ],
   "license": "MIT",
   "dependencies": {
-    "@modelcontextprotocol/node": "^2.1.1",
     "@toon-format/toon": "^4.4.0",
-    "@u2ai/subagent": "file:../u2ai-subagent",
     "culori": "^4.0.2",
     "gl-matrix": "^3.4.4",
     "json-6": "^1.1.7",
@@ -44,20 +79,14 @@
     "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",
     "sharp": "^0.35.6",
-    "terminal-kit": "^3.1.4",
-    "yaml": "^2.9.1",
-    "@resvg/resvg-js": "^2.6.2",
-    "canvas": "^4.0.0-rc3",
-    "openvector": "^0.1.7"
+    "yaml": "^2.9.1"
   },
   "optionalDependencies": {
     "@imagemagick/magick-wasm": "^0.0.46",
     "@stdlib/math-base-special-erf": "^0.2.6",
     "@stdlib/math-base-special-erfc": "^0.2.5",
     "@stdlib/math-base-special-gamma": "^0.3.1",
-    "@stdlib/math-base-special-gammaln": "^0.3.1",
-    "@napi-rs/webcodecs": "^1.5.0",
-    "sharp-apng": "^0.1.5"
+    "@stdlib/math-base-special-gammaln": "^0.3.1"
   },
   "allowScripts": {
     "canvas@3.2.3": true,
