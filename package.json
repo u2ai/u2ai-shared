@@ -1,0 +1,66 @@
+{
+  "name": "@u2ai/shared",
+  "version": "0.3.0-alpha",
+  "description": "Shared data/code/base for other U2AI components.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "bin": {
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/u2re-space/u2ai-shared.git"
+  },
+  "homepage": "https://github.com/u2re-space/u2ai-shared#readme",
+  "bugs": {
+    "url": "https://github.com/u2re-space/u2ai-shared/issues"
+  },
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+  },
+  "files": [
+    "README.md"
+  ],
+  "keywords": [
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.1",
+    "@toon-format/toon": "^4.4.0",
+    "@u2ai/subagent": "file:../u2ai-subagent",
+    "culori": "^4.0.2",
+    "gl-matrix": "^3.4.4",
+    "json-6": "^1.1.7",
+    "json5": "^2.2.3",
+    "jsox": "^1.2.128",
+    "ml-matrix": "^6.15.1",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
+    "sharp": "^0.35.6",
+    "terminal-kit": "^3.1.4",
+    "yaml": "^2.9.1",
+    "@resvg/resvg-js": "^2.6.2",
+    "canvas": "^4.0.0-rc3",
+    "openvector": "^0.1.7"
+  },
+  "optionalDependencies": {
+    "@imagemagick/magick-wasm": "^0.0.46",
+    "@stdlib/math-base-special-erf": "^0.2.6",
+    "@stdlib/math-base-special-erfc": "^0.2.5",
+    "@stdlib/math-base-special-gamma": "^0.3.1",
+    "@stdlib/math-base-special-gammaln": "^0.3.1",
+    "@napi-rs/webcodecs": "^1.5.0",
+    "sharp-apng": "^0.1.5"
+  },
+  "allowScripts": {
+    "canvas@3.2.3": true,
+    "canvas@4.0.0-rc3": true
+  }
+}
