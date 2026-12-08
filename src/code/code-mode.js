@@ -475,6 +475,22 @@ const REALM_SCRIPT = `(function (host) {
             );
         },
         used: async () => Number(await host.fsUsed()),
+        // **Where the code lives.** The file system of the house is flat: the memory
+        // first, the disk after. So every path carries a note — 'ram' or 'disk' — and
+        // the program may ask for the code of the memory only.
+        note: async (target) => {
+            // The note lives in the parent: the memory of the run is there, and the
+            // worker is a thread of its own. So the question travels as a facility.
+            const answer = await host.facility('flat/note', { path: String(target ?? '') });
+            const text = typeof answer === 'string' ? answer : '';
+            return text === 'ram' || text === 'disk' ? text : 'disk';
+        },
+        // **The card of the preload:** how much of the project is in the memory, and
+        // how much is still on the disk.
+        card: async () => {
+            const answer = await host.facility('flat/card', {});
+            return answer && typeof answer === 'object' ? answer : { files: 0, bytes: 0, spilled: 0, cap: 0 };
+        },
     });
 
     // The virtual file system: the shape of node:fs, в памяти.
@@ -657,6 +673,7 @@ export async function runCodeMode({
     onCall = null,
     onLog = null,
     onError = null,
+    notes = null,
 } = {}) {
     const source = typeof code === 'string' ? code : '';
     if (!source.trim()) {
@@ -800,6 +817,14 @@ export async function runCodeMode({
             await ramdisk.copy(from, to, { recursive: recursive !== false, force: force === true });
         },
         fsUsed: async () => String(ramdisk.used()),
+        // **Where the code lives.** The note of a path travels as a facility: the memory
+        // of the run lives in the parent, and the worker is a thread of its own.
+        facility: async (path, args) => {
+            if (typeof onFacility !== 'function') {
+                throw new Error(`There is no facility named ${path}.`);
+            }
+            return await onFacility(String(path ?? ''), args ?? {});
+        },
         // **Текст как текст.** Байты едут как байты, а текст — как текст в UTF-8.
         fsWriteText: async (target, text) => {
             await ramdisk.writeFile(target, new Uint8Array(Buffer.from(String(text ?? ''), 'utf8')));
@@ -1083,6 +1108,8 @@ export async function codeModeMain({ data = null, port = null } = {}) {
             onCall,
             onLog,
             onError,
+            // The note of the paths: where the code lives — the memory or the disk.
+            notes: payload?.notes ?? null,
         });
     } catch (error) {
         report = {

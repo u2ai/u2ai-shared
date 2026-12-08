@@ -49,6 +49,7 @@ export * from './memory/protocol.js';
 export * from './memory/worker.js';
 
 export * from './fs/ramdisk.js';
+export * from './fs/flatfs.js';
 export * from './fs/facility.js';
 export * from './fs/paths.js';
 export * from './fs/fs.js';

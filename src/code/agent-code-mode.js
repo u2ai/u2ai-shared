@@ -399,6 +399,7 @@ export function createCodeModeRunner({
     maxAttempts = CODE_REPAIR_ATTEMPTS,
     useVfs = false,
     cache = null,
+    flat = null,
 } = {}) {
     /**
      * The catalogue of the tools the program may call.
@@ -525,6 +526,14 @@ export function createCodeModeRunner({
                     return await execute(call.name, call.arguments ?? {});
                 },
                 onFacility: async (path, args) => {
+                    // The facilities of the house come first: the flat ones — where the
+                    // code lives — and then the access of the run.
+                    if (path === 'flat/note') {
+                        return flat.note(String(args?.path ?? ''));
+                    }
+                    if (path === 'flat/card') {
+                        return flat.card();
+                    }
                     const facility = facilityMap?.[path];
                     if (typeof facility !== 'function') {
                         throw new Error(`There is no facility named ${path}.`);

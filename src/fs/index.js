@@ -25,16 +25,22 @@ import path from 'node:path';
 import { createFileSystem, ACCESS_LIMITS } from './fs.js';
 import { createCommandRunner, EXEC_LIMITS } from './exec.js';
 import { createNativeFileSystem, createNativeExecutor } from './native.js';
+import { createFlatFileSystem } from './flatfs.js';
 
 export { ACCESS_LIMITS, EXEC_LIMITS };
 export { resolveInside, isInside, toPosix, NOISY_DIRS } from './paths.js';
+export { createFlatFileSystem, FLATFS_LIMITS, flatNote } from './flatfs.js';
 
 /**
  * Create the access of one root.
  *
  * @param {{ root?: string, fs?: object|null, exec?: object|null, env?: object,
- *           limits?: object, timeoutMs?: number, messages?: object }} [options]
- * @returns {{ root: string, fs: object, exec: object }}
+ *           limits?: object, timeoutMs?: number, messages?: object,
+ *           flat?: boolean, preload?: boolean, preloadBytes?: number }} [options]
+ *   `flat` — the files are served from the memory first, and the disk after. The
+ *   memory is filled by the preload.
+ *   `preload` — the files of the project are read into the memory before the run.
+ * @returns {{ root: string, fs: object, exec: object, flat: object|null }}
  * @exports
  * @ai.hint io
  */
@@ -46,11 +52,17 @@ export function createAccess({
     limits = {},
     timeoutMs = EXEC_LIMITS.timeoutMs,
     messages = {},
+    flat = false,
+    preload = false,
+    preloadBytes = undefined,
 } = {}) {
     const base = path.resolve(String(root ?? process.cwd()));
-    const fileBackend = fs ?? createNativeFileSystem();
+    // The flat file system: the memory first, the disk after. The preload fills the
+    // memory before the run, and the note of a path says where the code lives.
+    const flatFs = flat ? createFlatFileSystem({ disk: fs, root: base, preloadBytes }) : null;
+    const fileBackend = flatFs ? flatFs.backend : (fs ?? createNativeFileSystem());
     const execBackend = exec ?? createNativeExecutor();
-    return {
+    const access = {
         root: base,
         fs: createFileSystem({ root: base, backend: fileBackend, limits, messages }),
         exec: createCommandRunner({
@@ -64,5 +76,13 @@ export function createAccess({
                 realpath: typeof fileBackend.realpath === 'function' ? fileBackend.realpath : null,
             },
         }),
+        flat: flatFs,
     };
+    // The preload: the files of the project go into the memory before the run.
+    if (flatFs && preload) {
+        access.preload = () => flatFs.preload(base, {
+            maxBytes: preloadBytes ?? flatFs.card().cap,
+        });
+    }
+    return access;
 }

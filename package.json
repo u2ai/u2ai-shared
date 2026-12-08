@@ -69,6 +69,7 @@
     "./fs-agent-paths-words": "./src/fs/agent-paths-words.js",
     "./fs-exec": "./src/fs/exec.js",
     "./fs-facility": "./src/fs/facility.js",
+    "./fs-flatfs": "./src/fs/flatfs.js",
     "./fs-index": "./src/fs/index.js",
     "./fs-memory": "./src/fs/memory.js",
     "./fs-native": "./src/fs/native.js",
@@ -148,6 +149,7 @@
     "sandbox",
     "shared-memory",
     "ramdisk",
+    "flatfs",
     "house"
   ],
   "license": "MIT",
