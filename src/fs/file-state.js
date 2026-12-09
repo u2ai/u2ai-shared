@@ -18,7 +18,8 @@
  *   Кусок всегда **нумерован**: модель ссылается на строки, и номера должны быть
  *   те же, что и в файле.
  *
- * @exports FRAGMENT_LIMIT, CONTEXT_LINES, fragmentOf, numberedLines, stateBlock
+ * @exports FRAGMENT_LIMIT, CONTEXT_LINES, fragmentOf, numberedLines, stateBlock,
+ *          hunksOf, applyHunks
  * @ai.tags fs, context, tokens
  * @ai.hint pure
  */
@@ -176,6 +177,74 @@ export function stateBlock({ path = '', text = '', fragment = null, title = '', 
     }
     if (piece.lines.length) {
         lines.push('', numberedLines(piece.lines, piece.from));
+    }
+    return lines.join('\n');
+}
+
+/**
+ * The hunks of the answer of the model.
+ *
+ * The model answers with a piece and says which lines it replaces:
+ *
+ *     @@ 12-18 @@
+ *     the new text of those lines
+ *
+ * There may be several pieces — one `@@` header each, in the order of the file. An answer
+ * without headers replaces **the whole piece the house sent**.
+ *
+ * @param {string} answer the answer of the model
+ * @param {{ from?: number, to?: number }} [fallback] the piece the house sent
+ * @returns {Array<{ from: number, to: number, text: string }>}
+ * @exports
+ * @ai.hint pure
+ */
+export function hunksOf(answer, fallback = {}) {
+    const raw = String(answer ?? '');
+    const pattern = /^@@\s*(\d+)\s*-\s*(\d+)\s*@@\s*$/gm;
+    const found = [...raw.matchAll(pattern)];
+    if (!found.length) {
+        const from = Number.isSafeInteger(fallback.from) && fallback.from > 0 ? fallback.from : 1;
+        const to = Number.isSafeInteger(fallback.to) && fallback.to >= from ? fallback.to : from;
+        return [{ from, to, text: raw.replace(/\s+$/, '') }];
+    }
+    const hunks = [];
+    for (const [index, match] of found.entries()) {
+        const start = match.index + match[0].length;
+        const end = index + 1 < found.length ? found[index + 1].index : raw.length;
+        const text = raw.slice(start, end).replace(/^\n/, '').replace(/\s+$/, '');
+        hunks.push({
+            from: Number(match[1]),
+            to: Number(match[2]),
+            text,
+        });
+    }
+    return hunks;
+}
+
+/**
+ * The file after the hunks are applied.
+ *
+ * The edits go from the bottom of the file up — so the numbers of the lines that were not
+ * touched stay the numbers they had.
+ *
+ * @param {string} text the whole text of the file
+ * @param {Array<{ from: number, to: number, text: string }>} hunks the hunks of the answer
+ * @returns {string} the text of the file after the change
+ * @exports
+ * @ai.hint pure
+ */
+export function applyHunks(text, hunks = []) {
+    const list = Array.isArray(hunks) ? hunks : [];
+    if (!list.length) {
+        return String(text ?? '');
+    }
+    const lines = String(text ?? '').split(/\r?\n/);
+    const ordered = [...list].sort((left, right) => right.from - left.from);
+    for (const hunk of ordered) {
+        const from = Math.max(1, Math.min(Number(hunk.from) || 1, lines.length));
+        const to = Math.max(from, Math.min(Number(hunk.to) || from, lines.length));
+        const replacement = hunk.text === '' ? [] : String(hunk.text).split(/\r?\n/);
+        lines.splice(from - 1, to - from + 1, ...replacement);
     }
     return lines.join('\n');
 }
