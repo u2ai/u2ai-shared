@@ -27,7 +27,7 @@ This package is the **one place** where they live now.
 | `src/tui/` | **The shell of the house**: the state of the dashboard, the render, the application — the best version of them, the one of the webdev |
 | `src/model/` | **The models**: the profiles (the limits of the cards of the vendors) and the references to them |
 | `src/cli/` | **The CLI**: the protocol of the output, the clean text, the state of the input |
-| `src/openai/` | **The API**: the transport, the parser of SSE, the chat, the completions, the journal, the log |
+| `src/openai/` | **The API**: the transport, the parser of SSE, the chat, the completions, the journal, the log, **the request body of the Responses API, the reader of the answer, the reducer of the stream, the client of the text models and the chain of the models** |
 | `src/formats/` | **The parser of the house**: JSON, JSON5, JSON6, JSOX, TOON, YAML |
 | `src/tools/` | **The catalogue of the tools** that mean the same in every package |
 | `src/house/` | **The law of the house**: where a run puts what it makes, and the contract of the project |
@@ -106,9 +106,16 @@ business of the package stays in the package:
   worker of the package.
 - `agent/paths.js` — **the words of the refusal are the language of the package**. The
   rules of the paths are the law of the house, and they live in `fs/paths.js`.
-- `openai/http.js` and `openai/chat.js` of the server — its layer of the API knows more
-  than the transport of the house: the normalization of the base URL, the headers, the
-  delay of the retry, the error of the API, the fields the gateway refuses.
+- `openai/http.js` and `openai/chat.js` of the server — **they moved to the shared package**:
+  the error of the API, the normalization of the base URL, the headers, the delay of the retry
+  and the fields the gateway refuses are the same in every package of the house, and they
+  were written out in six of them. The same goes for the request body of the Responses API,
+  the reader of the answer, the reducer of the stream, the client of the text models and the
+  chain of the models: `src/openai/` is now the one place where the house talks to the API.
+- `openai/client.js` of the webdev and the decomposer — the client stays theirs, because the
+  webdev pins the channel of the schema by the profile of the model and the decomposer has
+  the route of the batch. The parts they share — the request body, the answer, the error —
+  come from here.
 - `access/fs.js` of the sub-agent — the sub-agent does not open the files of the project
   by itself; it works on the primitives of its own `access/fs.js`.
 - `config/parser.js` of the measurer and the decomposer — it is bound to the `defaults.js`

@@ -1,0 +1,654 @@
+/**
+ * @file src/openai/client.js
+ * @module openai/client
+ * @purpose The client of the API of a text model: the Responses API first, Chat Completions
+ *          as the transport fallback, and the rotation between the hosts of the backends.
+ *
+ *   The client owns the transport only: it knows the routes, the retries and the rotation
+ *   between hosts. What a request means is decided by the caller — the roles, the stages,
+ *   the agent.
+ *
+ *   **One client for the house.** Every package of the house talks to a text model the same
+ *   way: the same routes, the same retries, the same rotation, the same fallback to the
+ *   chat route when a host does not serve the Responses one. This module is that client,
+ *   and the packages keep only what is theirs — the model of a role, the schema of a role,
+ *   the picture route of the images.
+ *
+ *   The house has two transports and the client takes both:
+ *
+ *   - `createTransport` — the global `fetch` of Node, with a deadline that guards the
+ *     **gaps** of a stream and not the whole answer;
+ *   - `createHttp` — the sockets of Node, with an idle timeout, for the hosts that need it.
+ *
+ *   The transport is chosen by the caller: `transport: 'fetch'` (the default) or
+ *   `transport: 'http'`.
+ *
+ * @depends node:crypto, node:timers/promises, openai/errors, openai/http, openai/fetch,
+ *          openai/responses, openai/chat, openai/sse, openai/log, model/refs
+ * @usedBy cli, roles/index, agent/autocomplete
+ * @exports createClient, resolveBackends, requestTimeoutMs, streamUnsupported, RETRYABLE_STATUS
+ * @ai.tags openai, client, api
+ * @ai.hint io
+ */
+
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { ApiError } from './errors.js';
+import { apiErrorFrom, normalizeBaseURL, normalizeHeaders, readBody, retryDelayMs } from './http.js';
+import { createTransport } from './fetch.js';
+import { buildResponsesBody, createStreamReducer } from './responses.js';
+import {
+    CHAT_PATH,
+    chatGaps,
+    createChatStreamReducer,
+    normalizeChatResult,
+    responsesRouteUnsupported,
+    stripRejectedFields,
+    stripRejectedResponsesFields,
+    toChatBody,
+} from './chat.js';
+import { parseSSE } from './sse.js';
+import { createApiLogger, redactBody } from './log.js';
+import { DECISIONS_PATH } from './decision.js';
+import { resolveModelRef } from '../model/refs.js';
+
+/** Statuses worth another try on the same backend. */
+export const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+
+/**
+ * The statuses that mean the request itself was refused.
+ *
+ * `400` — the request is wrong, and the same request stays wrong. `401`/`403` — the access is
+ * closed, and the same key stays closed. A repeat of such a request heals nothing: it only
+ * burns time and stays silent. Only what may pass is repeated.
+ */
+const REFUSED_STATUS = new Set([400, 401, 403, 404, 405, 422]);
+
+/** The limits of the house: the sizes of the bodies and the events. */
+const limits = Object.freeze({
+    maxErrorBytes: 64 * 1024,
+    maxResponseBytes: 256 * 1024 * 1024,
+    maxEventBytes: 32 * 1024 * 1024,
+});
+
+/** How often the client says that it is still waiting for the model. */
+const WAIT_INTERVAL_MS = 20_000;
+
+const textOf = (value) => (typeof value === 'string' ? value : '');
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The key of a backend entry: the inline key, then the named environment variable.
+ * @param {object} entry
+ * @param {Record<string, string|undefined>} env
+ * @returns {string|null}
+ * @ai.hint pure
+ */
+function keyOf(entry, env) {
+    if (typeof entry?.apiKey === 'string' && entry.apiKey.trim()) return entry.apiKey.trim();
+    if (typeof entry?.env === 'string' && entry.env) {
+        const value = env?.[entry.env];
+        if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return null;
+}
+
+/**
+ * The ordered backends of one route kind.
+ *
+ * This package talks to text models: `backends` is the list, and a per-model list in
+ * `modelsBackends` wins over the general one (a model is often served by a host that the
+ * general list does not know about).
+ *
+ * Two routes of the house are special:
+ *
+ * - `images` — the picture pool (`imagesBackends`), and it falls back to the general list;
+ * - `layers` — the host that splits a screen into layers (`layerBackends`). It is served
+ *   by one host and one model: a host without a key cannot answer it, and the host of the
+ *   text route does not know the model at all.
+ *
+ * @param {object} config
+ * @param {{ kind?: 'text'|'images'|'layers', model?: string|null, env?: object }} [options]
+ * @returns {Array<{ baseURL: string, apiKey: string|null, headers: object, body: object, supports: object }>}
+ * @exports
+ * @ai.hint pure
+ */
+export function resolveBackends(config, { kind = 'text', model = null, env = process.env } = {}) {
+    const general = kind === 'images'
+        ? (Array.isArray(config?.imagesBackends) && config.imagesBackends.length ? config.imagesBackends : config?.backends)
+        : (kind === 'layers' ? config?.layerBackends : config?.backends);
+    const perModel = model ? config?.modelsBackends?.[model] : null;
+    const entries = Array.isArray(perModel) && perModel.length ? perModel : (Array.isArray(general) ? general : []);
+
+    const chain = [];
+    for (const entry of entries) {
+        if (!isRecord(entry)) continue;
+        const baseURL = textOf(entry.baseURL ?? entry.baseUrl).trim();
+        if (!baseURL) continue;
+        chain.push({
+            baseURL,
+            apiKey: keyOf(entry, env),
+            headers: normalizeHeaders(entry.headers),
+            body: isRecord(entry.body) ? { ...entry.body } : {},
+            supports: isRecord(entry.supports) ? { ...entry.supports } : {},
+        });
+    }
+    // The layer route is served by one host and one model: a host without a key cannot answer,
+    // and the host of the text route does not know the model at all.
+    if (kind === 'layers') return chain.filter((item) => item.apiKey);
+    if (chain.some((item) => item.apiKey)) return chain.filter((item) => item.apiKey);
+
+    // No keyed backend: the primary URL and key of the config are the only option left.
+    const baseURL = textOf(config?.baseURL).trim();
+    if (!baseURL) return chain;
+    return [{
+        baseURL,
+        apiKey: textOf(config?.apiKey).trim() || null,
+        headers: {},
+        body: {},
+        supports: {},
+    }, ...chain.filter((item) => item.baseURL !== baseURL)];
+}
+
+/**
+ * The stall timeout of one route.
+ *
+ * The timeout is not a budget of the whole call: it is the time the host may stay silent.
+ * A text call that is streamed keeps sending events while the model thinks, so the window
+ * only fires when the host really stops. An image call has no stream at all — the picture
+ * comes in one piece — so it needs a window of its own, longer than the text one.
+ *
+ * @param {object} config the loaded configuration
+ * @param {'text'|'images'} kind the route
+ * @returns {number} the milliseconds of silence the host may keep
+ * @exports
+ * @ai.hint pure
+ */
+export function requestTimeoutMs(config, kind = 'text') {
+    if (kind === 'images') {
+        const value = Number(config?.imageTimeoutMs);
+        if (Number.isSafeInteger(value) && value >= 5_000) return value;
+        return 900_000;
+    }
+    const value = Number(config?.timeoutMs);
+    if (Number.isSafeInteger(value) && value >= 5_000) return value;
+    return 600_000;
+}
+
+/**
+ * Did the host refuse the route because of the `stream` flag?
+ *
+ * A gateway that serves the Responses route but not as a stream answers with a 400 and
+ * the word "stream" in the message. The caller repeats the request without the flag.
+ * @param {object} error the error of the call
+ * @returns {boolean}
+ * @exports
+ * @ai.hint pure
+ */
+export function streamUnsupported(error) {
+    const status = Number(error?.status ?? 0);
+    if (status !== 400 && status !== 422 && status !== 501) return false;
+    return /stream/i.test(String(error?.message ?? ''));
+}
+
+/**
+ * Create an API client for the configured backends.
+ *
+ * @param {{ config: object, env?: object, signal?: AbortSignal|null, onEvent?: Function|null,
+ *   root?: string, transport?: 'fetch'|'http', idleTimeoutMs?: number|null,
+ *   connectTimeoutMs?: number|null, log?: boolean|null }} opts
+ *   `root` is the directory of the log of the calls; `transport` picks the transport of the
+ *   house: `fetch` (the default) or `http` (the sockets of Node).
+ * @returns {Promise<object>}
+ * @exports
+ * @ai.hint io
+ */
+export async function createClient({
+    config,
+    env = process.env,
+    signal = null,
+    onEvent = null,
+    root = process.cwd(),
+    transport: transportKind = 'fetch',
+    idleTimeoutMs = null,
+    connectTimeoutMs = null,
+    log = null,
+} = {}) {
+    const timeout = Number.isSafeInteger(idleTimeoutMs)
+        ? idleTimeoutMs
+        : (Number.isSafeInteger(config?.timeoutMs) ? config.timeoutMs : 120_000);
+    const transport = transportKind === 'http'
+        ? await createHttpTransport({ idleTimeoutMs: timeout, connectTimeoutMs: connectTimeoutMs ?? 30_000 })
+        : createTransport({ timeoutMs: timeout });
+    const retries = Number.isSafeInteger(config?.limits?.requestRetries)
+        ? config.limits.requestRetries
+        : (Number.isSafeInteger(config?.retries) ? config.retries : 3);
+    const announce = (event) => { try { onEvent?.(event); } catch { /* an observer never breaks a request */ } };
+
+    // The log of the calls: one JSON record per request, with the whole chain of hosts.
+    const logger = createApiLogger({
+        dir: (log ?? config?.logging?.enabled) ? (config?.logging?.dir ?? null) : null,
+        cwd: root,
+    });
+
+    /**
+     * Send one request to one backend, with the configured number of retries.
+     * @param {object} backend
+     * @param {string} path route relative to the base URL
+     * @param {{ method?: string, body?: object, rawBody?: Buffer|string, contentType?: string,
+     *           signal?: AbortSignal|null, stream?: boolean|string }} options
+     * @returns {Promise<object>}
+     * @ai.hint io
+     */
+    async function send(backend, path, {
+        method = 'POST', body = null, rawBody = null, contentType = 'application/json',
+        signal: callSignal = null, stream = false,
+    } = {}) {
+        const rootURL = normalizeBaseURL(backend.baseURL);
+        const url = new URL(path, rootURL);
+        let attempt = 0;
+        for (;;) {
+            const clientRequestId = randomUUID();
+            const headers = {
+                Authorization: `Bearer ${backend.apiKey ?? ''}`,
+                'X-Client-Request-Id': clientRequestId,
+                ...backend.headers,
+            };
+            if (rawBody !== null) headers['Content-Type'] = contentType;
+            else if (body !== null) headers['Content-Type'] = 'application/json';
+            if (stream) headers.Accept = 'text/event-stream';
+
+            let res;
+            try {
+                res = await transport.request({
+                    url,
+                    method,
+                    headers,
+                    body: rawBody !== null ? rawBody : (body !== null ? JSON.stringify(body) : undefined),
+                    signal: callSignal ?? signal,
+                });
+            } catch (error) {
+                const wrapped = error instanceof ApiError
+                    ? error
+                    : new ApiError(`Network error: ${error.message}`, { code: 'NETWORK_ERROR', retryable: true, cause: error });
+                if (wrapped.code === 'ABORTED' || error?.name === 'AbortError') throw wrapped;
+                // A host that says nothing is not a host to ask again: the same question would
+                // wait the same silence. The next host of the chain answers.
+                if (wrapped.code === 'TIMEOUT') throw wrapped;
+                if (attempt < retries && wrapped.retryable !== false) {
+                    const delay = retryDelayMs(attempt, null, null);
+                    announce({ type: 'request.retry', attempt: attempt + 1, delayMs: delay, error: wrapped.message });
+                    await sleep(delay);
+                    attempt += 1;
+                    continue;
+                }
+                throw wrapped;
+            }
+
+            if (res.status >= 400) {
+                const raw = await readBody(res.body, limits.maxErrorBytes, { truncate: true }).catch(() => Buffer.alloc(0));
+                const error = apiErrorFrom({
+                    status: res.status, headers: res.headers, text: raw.toString('utf8'), clientRequestId,
+                }, RETRYABLE_STATUS);
+                // Отказ запроса повтором не лечится: тот же запрос останется отказом.
+                if (REFUSED_STATUS.has(res.status)) {
+                    announce({ type: 'request.refused', backend: backend.baseURL, status: res.status, error: error.message });
+                    throw error;
+                }
+                if (attempt < retries && RETRYABLE_STATUS.has(res.status)) {
+                    const delay = retryDelayMs(attempt, error.retryAfter, res.status);
+                    announce({ type: 'request.retry', attempt: attempt + 1, delayMs: delay, error: error.message });
+                    await sleep(delay);
+                    attempt += 1;
+                    continue;
+                }
+                throw error;
+            }
+
+            return { res, backend };
+        }
+    }
+
+    /**
+     * Read a JSON answer.
+     * @param {AsyncIterable<Uint8Array>|null} body
+     * @returns {Promise<object>}
+     * @ai.hint io
+     */
+    async function readJson(body) {
+        const raw = await readBody(body, limits.maxResponseBytes);
+        const text = raw.toString('utf8');
+        if (!text.trim()) return {};
+        try { return JSON.parse(text); } catch { return { raw: text }; }
+    }
+
+    /**
+     * Read a streamed answer and reduce it to the final response object.
+     * @param {AsyncIterable<Uint8Array>|null} body
+     * @param {{ kind: 'responses'|'chat', model: string|null, onEvent?: Function|null }} options
+     * @returns {Promise<object>}
+     * @ai.hint io
+     */
+    async function readStream(body, { kind, model, onEvent: streamEvent = null }) {
+        const reducer = kind === 'chat'
+            ? createChatStreamReducer({ emit: streamEvent ?? (() => {}), model, ApiError })
+            : createStreamReducer({ emit: streamEvent ?? (() => {}) });
+        for await (const event of parseSSE(body, { maxEventBytes: limits.maxEventBytes, requireType: kind !== 'chat', ApiError })) {
+            reducer.handle(event);
+        }
+        if (reducer.streamError) throw reducer.streamError;
+        const answer = reducer.response;
+        // The ответ из потока может прийти без `output` — тогда вызовы инструментов
+        // берутся из items'ов, которые редуктор собрал по ходу потока.
+        if (answer && (!Array.isArray(answer.output) || !answer.output.length)) {
+            const items = reducer.items ?? [];
+            if (items.length) return { ...answer, output: items };
+        }
+        return answer;
+    }
+
+    /**
+     * Call one route on one backend, without the rotation.
+     * The channels below need it: a task id belongs to the host that created it.
+     * @param {object} backend
+     * @param {string} path route relative to the base URL
+     * @param {{ method?: string, body?: object, rawBody?: Buffer|string, contentType?: string,
+     *           signal?: AbortSignal|null, stream?: boolean|string, onEvent?: Function|null,
+     *           model?: string|null, raw?: boolean }} options
+     * @returns {Promise<object|string>}
+     * @ai.hint io
+     */
+    async function callBackend(backend, path, {
+        method = 'POST', body = null, rawBody = null, contentType = 'application/json',
+        signal: callSignal = null, stream = false, onEvent: callEvent = null, model = null, raw = false,
+    } = {}) {
+        announce({ type: 'request.start', backend: backend.baseURL, path, model });
+        const { res } = await send(backend, path, {
+            method, body, rawBody, contentType, signal: callSignal, stream,
+        });
+        if (stream) {
+            return await readStream(res.body, { kind: stream === 'chat' ? 'chat' : 'responses', model, onEvent: callEvent });
+        }
+        if (raw) {
+            const bytes = await readBody(res.body, limits.maxResponseBytes);
+            return bytes.toString('utf8');
+        }
+        return await readJson(res.body);
+    }
+
+    /**
+     * Call a route, rotating over the backends of the kind.
+     * @param {string} path
+     * @param {object} options
+     * @returns {Promise<object|string>}
+     * @ai.hint io
+     */
+    async function call(path, {
+        method = 'POST', body = null, rawBody = null, contentType = 'application/json',
+        kind = 'text', model = null, signal: callSignal = null, stream = false,
+        onEvent: callEvent = null, supports = null, raw = false,
+    } = {}) {
+        const chain = resolveBackends(config, { kind, model, env });
+        if (!chain.length) {
+            throw new ApiError('No backend is configured for this request.', { code: 'NO_BACKEND' });
+        }
+        // A thinking model may work for minutes without a word. The heartbeat says that the
+        // run is alive: the silence is not the hang of the run.
+        const waitStarted = Date.now();
+        let lastActivity = waitStarted;
+        const waitTimer = setInterval(() => {
+            if (Date.now() - lastActivity < WAIT_INTERVAL_MS) return;
+            announce({ type: 'request.wait', path, model, elapsedMs: Date.now() - waitStarted });
+        }, WAIT_INTERVAL_MS);
+        if (typeof waitTimer.unref === 'function') waitTimer.unref();
+        // The pieces of the stream are the sign of life: they move the clock of the wait.
+        const onStreamEvent = (event) => {
+            lastActivity = Date.now();
+            callEvent?.(event);
+        };
+        // The record of the call: the chain of hosts, the answers and the times.
+        const record = {
+            path,
+            model: model ?? null,
+            kind,
+            stream: !!stream,
+            request: redactBody(body),
+            attempts: [],
+        };
+        let lastError = null;
+        try {
+            for (const backend of chain) {
+                if (supports && backend.supports?.[supports] === false) {
+                    announce({ type: 'request.skip', backend: backend.baseURL, reason: `no ${supports} route` });
+                    record.attempts.push({ backend: backend.baseURL, skipped: true, reason: `no ${supports} route` });
+                    continue;
+                }
+                const attemptStarted = Date.now();
+                try {
+                    const answer = await callBackend(backend, path, {
+                        method, body, rawBody, contentType, signal: callSignal, stream,
+                        onEvent: onStreamEvent, model, raw,
+                    });
+                    record.attempts.push({ backend: backend.baseURL, ok: true, durationMs: Date.now() - attemptStarted });
+                    record.response = redactBody(answer);
+                    record.durationMs = Date.now() - waitStarted;
+                    await writeRecord(record);
+                    return answer;
+                } catch (error) {
+                    lastError = error;
+                    const status = error?.status;
+                    announce({ type: 'request.error', backend: backend.baseURL, status: status ?? null, error: error.message });
+                    record.attempts.push({
+                        backend: backend.baseURL,
+                        ok: false,
+                        status: status ?? null,
+                        error: error.message,
+                        durationMs: Date.now() - attemptStarted,
+                    });
+                    if (error?.name === 'AbortError' || error?.code === 'ABORTED') throw error;
+                    // A host without the route is not a host to retry: the caller picks another transport.
+                    if (supports === 'responses' && responsesRouteUnsupported(error)) break;
+                    // Отказ запроса (400, 403) на одном хосте — отказ на всех: следующий хост
+                    // откажет так же, и прогон молчал бы, перебирая хосты по кругу.
+                    if (REFUSED_STATUS.has(status)) {
+                        announce({ type: 'request.refused', backend: backend.baseURL, status, error: error.message });
+                        break;
+                    }
+                    // Otherwise the next backend gets the request.
+                }
+            }
+        } finally {
+            clearInterval(waitTimer);
+        }
+        record.durationMs = Date.now() - waitStarted;
+        record.error = lastError?.message ?? 'No backend answered the request.';
+        await writeRecord(record);
+        throw lastError ?? new ApiError('No backend answered the request.', { code: 'NO_BACKEND' });
+    }
+
+    /**
+     * Write the record of a call to the log.
+     *
+     * The log is a witness, not a judge: a broken log must never break a request.
+     * @param {object} record the record of the call
+     * @returns {Promise<void>}
+     * @ai.hint io
+     */
+    async function writeRecord(record) {
+        if (!logger) return;
+        try {
+            await logger.write(record);
+        } catch (error) {
+            announce({ type: 'warning', message: `The log of the API was not written: ${error?.message ?? error}` });
+        }
+    }
+
+    /**
+     * The Responses API with a Chat Completions fallback for hosts without the route.
+     * @param {object} params
+     * @returns {Promise<object>} the answer in the Responses shape
+     * @ai.hint io
+     */
+    async function responsesCreate({
+        model = null, instructions = null, input = null, parts = null, tools = null,
+        schema = null, schemaName = 'response', schemaChannel = 'auto', strict = true, effort = null,
+        summary = null, mode = null, maxOutputTokens = null, temperature = null, store = false,
+        truncation = null, verbosity = null, stream = false, signal: callSignal = null,
+        onEvent: callEvent = null, previousResponseId = null, toolChoice = null,
+        parallelToolCalls = null,
+    } = {}) {
+        const wantedModel = resolveModelRef(model ?? config?.model ?? null, config);
+        const body = buildResponsesBody({
+            model: wantedModel, instructions, input, parts, tools, schema, schemaName, schemaChannel, strict,
+            effort, summary, mode, maxOutputTokens, temperature, store, truncation, verbosity, stream,
+            previousResponseId, toolChoice, parallelToolCalls,
+        });
+
+        try {
+            return await call('responses', {
+                method: 'POST', body, kind: 'text', model: wantedModel, signal: callSignal,
+                stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
+            });
+        } catch (error) {
+            // A strict gateway may refuse one optional field of the Responses body —
+            // "Unsupported field: request.reasoning" is the common one. The field is
+            // optional: the model answers without it, only without the effort of the
+            // reasoning. So the field goes away and the call is repeated once.
+            if (!responsesRouteUnsupported(error)) {
+                const { body: stripped, removed } = stripRejectedResponsesFields(body, error);
+                if (!removed.length) throw error;
+                announce({ type: 'request.adjust', removed });
+                return await call('responses', {
+                    method: 'POST', body: stripped, kind: 'text', model: wantedModel, signal: callSignal,
+                    stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
+                });
+            }
+            const gaps = chatGaps(body);
+            if (gaps.length) {
+                announce({ type: 'transport.fallback', reason: `the host has no Responses API; dropped: ${gaps.join(', ')}` });
+            }
+            const chatBody = toChatBody(body);
+            try {
+                const answer = await call(CHAT_PATH, {
+                    method: 'POST', body: chatBody, kind: 'text', model: wantedModel, signal: callSignal,
+                    stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
+                });
+                return normalizeChatResult(answer, { model: wantedModel });
+            } catch (chatError) {
+                // A strict gateway may refuse one optional field: drop it and repeat once.
+                const { body: stripped, removed } = stripRejectedFields(chatBody, chatError);
+                if (!removed.length) throw chatError;
+                announce({ type: 'request.adjust', removed });
+                const answer = await call(CHAT_PATH, {
+                    method: 'POST', body: stripped, kind: 'text', model: wantedModel, signal: callSignal,
+                    stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
+                });
+                return normalizeChatResult(answer, { model: wantedModel });
+            }
+        }
+    }
+
+    return {
+        /**
+         * The Responses API.
+         */
+        responses: {
+            create: responsesCreate,
+        },
+
+        /**
+         * The Chat Completions API, for hosts that serve only that route.
+         */
+        chat: {
+            /**
+             * @param {{ model?: string|null, messages?: object[], stream?: boolean, signal?: AbortSignal|null, onEvent?: Function|null }} params
+             * @returns {Promise<object>}
+             */
+            async create({ model = null, messages = [], stream = false, signal: callSignal = null, onEvent: callEvent = null } = {}) {
+                const body = { model: resolveModelRef(model ?? config?.model ?? null, config), messages };
+                const answer = await call(CHAT_PATH, {
+                    method: 'POST', body, kind: 'text', model: body.model, signal: callSignal,
+                    stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
+                });
+                return normalizeChatResult(answer, { model: body.model });
+            },
+        },
+
+        /**
+         * The Decisions API: probabilities for noul, choice and score questions.
+         */
+        decisions: {
+            /**
+             * @param {object} body the body of the request
+             * @param {{ signal?: AbortSignal|null, model?: string|null }} [options]
+             * @returns {Promise<object>}
+             */
+            async create(body, { signal: callSignal = null, model = null } = {}) {
+                return call(DECISIONS_PATH, {
+                    method: 'POST', body, kind: 'text', model: model ?? body?.model ?? null,
+                    signal: callSignal, supports: 'decisions',
+                });
+            },
+        },
+
+        /**
+         * The models route, for diagnostics.
+         */
+        models: {
+            /**
+             * @param {{ signal?: AbortSignal|null }} [params]
+             * @returns {Promise<object>}
+             */
+            async list({ signal: callSignal = null } = {}) {
+                return call('models', { method: 'GET', kind: 'text', signal: callSignal });
+            },
+        },
+
+        /**
+         * The backends of one route kind as sticky channels.
+         *
+         * A channel talks to one host and never rotates, which is what an asynchronous task
+         * needs: the task id belongs to the host that created it, so the task is polled there.
+         * @param {'text'} kind
+         * @param {string|null} model the model the request names; a per-model list wins
+         * @returns {Array<{ label: string, baseURL: string, call: Function }>}
+         */
+        channels(kind = 'text', model = null) {
+            return resolveBackends(config, { kind, model, env }).map((backend) => ({
+                label: backend.baseURL,
+                baseURL: backend.baseURL,
+                call: (path, options = {}) => callBackend(backend, path, options),
+            }));
+        },
+
+        /**
+         * The backends in use, for diagnostics and dry runs.
+         * @returns {Array<{ baseURL: string, apiKey: string|null, supports: object }>}
+         */
+        backends({ kind = 'text', model = null } = {}) {
+            return resolveBackends(config, { kind, model, env });
+        },
+
+        /**
+         * Close the transport. The global fetch keeps no socket of ours, so there is nothing
+         * to release — the method exists for the callers that expect it.
+         * @returns {void}
+         * @ai.hint io
+         */
+        close() {
+            transport.close?.();
+        },
+    };
+}
+
+/**
+ * The transport of the sockets: it is created lazily, because the packages that speak
+ * through the global `fetch` never load it.
+ * @param {{ idleTimeoutMs?: number, connectTimeoutMs?: number }} options
+ * @returns {Promise<object>}
+ * @ai.hint io
+ */
+async function createHttpTransport({ idleTimeoutMs = 120_000, connectTimeoutMs = 30_000 } = {}) {
+    const { createHttp } = await import('./http.js');
+    return createHttp({ idleTimeoutMs, connectTimeoutMs, ApiError });
+}

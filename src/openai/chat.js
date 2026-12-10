@@ -4,7 +4,9 @@
  * @purpose Translate Responses API requests and answers to and from /v1/chat/completions.
  * @depends openai/errors
  * @usedBy openai/client
- * @exports CHAT_PATH, toChatBody, fromChatCompletion, normalizeChatResult, responsesRouteUnsupported, createChatStreamReducer, stripRejectedFields, droppedTools, chatGaps
+ * @exports CHAT_PATH, RESPONSES_REJECTABLE, toChatBody, fromChatCompletion, normalizeChatResult,
+ *          responsesRouteUnsupported, createChatStreamReducer, stripRejectedFields,
+ *          stripRejectedResponsesFields, droppedTools, chatGaps
  * @ai.tags chat, transport
  * @ai.hint pure
  * @ai.hint legacy-0.2
@@ -17,6 +19,21 @@ export const CHAT_PATH = 'chat/completions';
 const REJECTABLE = Object.freeze([
     'stream_options', 'reasoning_effort', 'max_completion_tokens', 'response_format',
     'parallel_tool_calls', 'service_tier', 'tool_choice', 'temperature', 'top_p',
+]);
+
+/**
+ * Optional fields of the **Responses** body a strict gateway may reject by name.
+ *
+ * The chat route already has this recovery (`stripRejectedFields`): a gateway that
+ * refuses one optional field gets the call without it, once. The Responses route needs
+ * the same — a host that refuses `request.reasoning` by name is a host that serves the
+ * route, so the call must not fall through to the chat route and must not fail.
+ *
+ * @type {ReadonlyArray<string>}
+ * @exports
+ */
+export const RESPONSES_REJECTABLE = Object.freeze([
+    'reasoning', 'text', 'truncation', 'store', 'verbosity', 'service_tier',
 ]);
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -61,9 +78,15 @@ function userContent(parts) {
                 break;
             }
             case 'input_file': {
+                // The file travels in the shape of the Responses API (`file_data` and
+                // `filename`) and in the shape of the chat API (`file: {file_data}`).
                 const file = isRecord(part.file) ? part.file : {};
-                if (typeof file.file_data === 'string' && file.file_data) {
-                    out.push({ type: 'file', file: { file_data: file.file_data, ...(file.filename ? { filename: file.filename } : {}) } });
+                const data = typeof part.file_data === 'string' && part.file_data
+                    ? part.file_data
+                    : (typeof file.file_data === 'string' ? file.file_data : null);
+                const filename = part.filename ?? file.filename ?? null;
+                if (data) {
+                    out.push({ type: 'file', file: { file_data: data, ...(filename ? { filename } : {}) } });
                 } else if (typeof file.file_id === 'string' && file.file_id) {
                     out.push({ type: 'file', file: { file_id: file.file_id } });
                 } else if (typeof part.file === 'string' && part.file) {
@@ -473,6 +496,37 @@ export function stripRejectedFields(body, error, configured = []) {
     // Older hosts spell the output cap `max_tokens`; keep the cap when the new name is refused.
     if (removed.includes('max_completion_tokens') && !Object.hasOwn(next, 'max_tokens')) {
         next.max_tokens = body.max_completion_tokens;
+    }
+    return { body: next, removed };
+}
+
+/**
+ * A gateway refused one optional field of a **Responses** request.
+ *
+ * The refusal names the field: "Unsupported field: request.reasoning". The field is
+ * optional — the model answers without it, only without the effort of the reasoning. So
+ * the field goes away and the call is repeated once.
+ *
+ * @param {object} body the body of the request
+ * @param {Error & { status?: number, param?: string, message?: string, apiCode?: string }} error
+ * @param {string[]} [configured] extra field names the caller added from its configuration
+ * @returns {{ body: object, removed: string[] }}
+ * @exports
+ * @ai.hint pure
+ */
+export function stripRejectedResponsesFields(body, error, configured = []) {
+    if (error?.status !== 400) return { body, removed: [] };
+    const details = `${textOf(error?.param ? ` ${error.param}` : '')} ${textOf(error?.message)} ${textOf(error?.apiCode)}`;
+    const removed = [];
+    const next = { ...body };
+    const fields = [...new Set([...RESPONSES_REJECTABLE, ...configured])];
+    for (const field of fields) {
+        if (!Object.hasOwn(next, field)) continue;
+        // The name of the field may travel as `request.reasoning` or as `reasoning`.
+        const pattern = new RegExp(`\\b${field.replace(/_/g, '[_\\s-]?')}\\b`, 'i');
+        if (!pattern.test(details)) continue;
+        delete next[field];
+        removed.push(field);
     }
     return { body: next, removed };
 }
