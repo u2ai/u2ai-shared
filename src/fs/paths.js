@@ -15,7 +15,7 @@
  *   `realpath` of its backend, so the same rules hold for a native disk, for a memory disk
  *   and for a remote one.
  *
- * @depends node:path, node:fs/promises
+ * @depends node:path, node:fs/promises, fs/realpath
  * @usedBy access/index, agent/paths, agent/fs-tools
  * @exports PROTECTED_FILES, FORBIDDEN_DIRS, READ_ONLY_DIRS, NOISY_DIRS, DEFAULT_MESSAGES,
  *          isProtectedFileName, isForbiddenDirName, isReadOnlyDirName, toPosix, isInside,
@@ -25,7 +25,8 @@
  */
 
 import path from 'node:path';
-import { lstat as nodeLstat, realpath as nodeRealpath } from 'node:fs/promises';
+import { lstat as nodeLstat } from 'node:fs/promises';
+import { resolveRealPath } from './realpath.js';
 
 /** Names that are never readable or writable: the secrets and the keys. */
 export const PROTECTED_FILES = /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.pypirc|credentials(?:\..*)?|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|keystore))$/i;
@@ -138,7 +139,7 @@ export async function resolveInside(root, relative, {
     forWrite = false,
     allowRoot = true,
     lstat = nodeLstat,
-    realpath = nodeRealpath,
+    realpath = resolveRealPath,
     messages = {},
 } = {}) {
     if (typeof relative !== 'string') throw new Error('The path must be a string.');

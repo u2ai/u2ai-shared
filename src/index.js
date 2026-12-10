@@ -53,6 +53,7 @@ export * from './fs/flatfs.js';
 export * from './fs/file-state.js';
 export * from './fs/facility.js';
 export * from './fs/paths.js';
+export * from './fs/realpath.js';
 export * from './fs/fs.js';
 export * from './fs/exec.js';
 export * from './fs/native.js';

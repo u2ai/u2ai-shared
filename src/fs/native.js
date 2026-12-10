@@ -7,7 +7,7 @@
  *   `node:fs/promises` and runs the programs with `node:child_process` — without a shell,
  *   so the arguments of the model never become a command line.
  *
- * @depends node:fs/promises, node:child_process, node:path
+ * @depends node:fs/promises, node:child_process, node:path, fs/realpath
  * @usedBy access/index, agent/paths, agent/fs-tools
  * @exports createNativeFileSystem, createNativeExecutor, createNativeBackend
  * @ai.tags filesystem, exec, access
@@ -15,8 +15,9 @@
  */
 
 import path from 'node:path';
-import { readFile, writeFile, readdir, stat, lstat, realpath, unlink, mkdir, rename, cp } from 'node:fs/promises';
+import { readFile, writeFile, readdir, stat, lstat, unlink, mkdir, rename, cp } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
+import { resolveRealPath } from './realpath.js';
 
 /**
  * The state of a path in the shape the facade expects.
@@ -104,7 +105,7 @@ export function createNativeFileSystem() {
          * @param {string} target
          * @returns {Promise<string>}
          */
-        realpath: (target) => realpath(target),
+        realpath: (target) => resolveRealPath(target),
         /**
          * @param {string} target
          * @returns {Promise<void>}

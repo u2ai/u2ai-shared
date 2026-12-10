@@ -12,6 +12,7 @@
     "./access-memory": "./src/fs/memory.js",
     "./access-native": "./src/fs/native.js",
     "./access-paths": "./src/fs/paths.js",
+    "./access-realpath": "./src/fs/realpath.js",
     "./acp-house": "./src/acp/house.js",
     "./acp-paths": "./src/acp/paths.js",
     "./acp-permissions": "./src/acp/permissions.js",
@@ -76,6 +77,7 @@
     "./fs-native": "./src/fs/native.js",
     "./fs-paths": "./src/fs/paths.js",
     "./fs-ramdisk": "./src/fs/ramdisk.js",
+    "./fs-realpath": "./src/fs/realpath.js",
     "./house": "./src/house/house.js",
     "./media-animation": "./src/media/animation.js",
     "./media-apng": "./src/media/apng.js",
@@ -134,16 +136,16 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node --test --test-timeout=60000 \"test/*.test.js\"",
-    "check": "node scripts/check-syntax.mjs",
-    "check:house": "node scripts/check-house.mjs",
-    "check:imports": "node scripts/check-imports.mjs",
-    "check:paths": "node scripts/check-paths.mjs",
-    "check:equals": "node scripts/check-equals.mjs",
-    "duplicates": "node scripts/find-duplicates.mjs",
-    "link": "node scripts/link-packages.mjs",
-    "link:deps": "node scripts/link-deps.mjs",
-    "sync": "node scripts/sync-shared.mjs"
+    "test": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node --test --test-timeout=60000 \"test/*.test.js\"",
+    "check": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/check-syntax.mjs",
+    "check:house": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/check-house.mjs",
+    "check:imports": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/check-imports.mjs",
+    "check:paths": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/check-paths.mjs",
+    "check:equals": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/check-equals.mjs",
+    "duplicates": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/find-duplicates.mjs",
+    "link": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/link-packages.mjs",
+    "link:deps": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/link-deps.mjs",
+    "sync": "cross-env TEMP=R:\\Temp TMP=R:\\Temp node scripts/sync-shared.mjs"
   },
   "files": [
     "src",
@@ -185,5 +187,8 @@
   "allowScripts": {
     "canvas@3.2.3": true,
     "canvas@4.0.0-rc3": true
+  },
+  "devDependencies": {
+    "cross-env": "^10.1.0"
   }
 }
