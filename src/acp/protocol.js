@@ -92,6 +92,7 @@ export const ACP_METHODS = Object.freeze({
     sessionPrompt: 'session/prompt',
     sessionCancel: 'session/cancel',
     sessionSetMode: 'session/set_mode',
+    sessionSetModel: 'session/set_model',
     sessionSetConfigOption: 'session/set_config_option',
     // the agent to the client
     sessionUpdate: 'session/update',
