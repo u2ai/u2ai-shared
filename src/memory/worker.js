@@ -32,6 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { fork } from 'node:child_process';
+import { killTreeByPid } from '../fs/native.js';
 import { createFrame, isFrame, bytesFrame, bytesOfFrame } from './protocol.js';
 
 /** The transport a worker runs in, when the parent names none. */
@@ -148,7 +149,9 @@ export function startWorker(spec, options = {}) {
                 if (child.connected) {
                     try { child.disconnect(); } catch { /* Already gone. */ }
                 }
-                if (child.exitCode === null && !child.signalCode) child.kill();
+                // The worker is a child of the process, and the child may have a tree of
+                // its own: the whole tree goes, and the kill is synchronous.
+                if (child.exitCode === null && !child.signalCode) { killTreeByPid(child.pid); }
             },
             alive: () => child.exitCode === null && !child.signalCode,
             pid: child.pid ?? null,

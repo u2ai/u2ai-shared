@@ -330,6 +330,21 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
                 }
                 const size = Number.isFinite(item?.size) ? item.size : 0;
                 if (item?.isSymbolicLink) {
+                    // **The links of the root are the projects of the house.** The house
+                    // keeps its projects beside the workspace and links to them, so the
+                    // listing has to go into them — otherwise the panel shows a link and
+                    // nothing else. The link is followed only when it is directly under
+                    // the root of the walk: a link deeper may lead anywhere.
+                    if (!prefix && level === 1) {
+                        const linkAbs = path.join(directory, name);
+                        const info = await backend.stat(linkAbs).catch(() => null);
+                        if (info?.isDirectory) {
+                            lines.push(`${childRel}/`);
+                            entries.push({ path: childRel, type: 'directory', size: 0 });
+                            if (level < depth) await walk(linkAbs, childRel, level + 1);
+                            continue;
+                        }
+                    }
                     lines.push(`${childRel}  (symlink)`);
                     entries.push({ path: childRel, type: 'link', size: 0 });
                     continue;

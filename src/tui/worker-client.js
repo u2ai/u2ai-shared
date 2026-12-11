@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WORKER_FRAME, createWorkerFrame, isWorkerFrame } from '../cli/protocol.js';
 import { createLineReader } from '../utils/child-log.js';
+import { killTreeByPid } from '../fs/native.js';
 
 /**
  * The entry of the internal worker of the shared package.
@@ -145,8 +146,10 @@ export function createWorkerClient({
          * @returns {void}
          */
         close() {
+            // The worker is a child of the process, and the child may have a tree of its
+            // own: the whole tree goes, and the kill is synchronous.
             if (!child.connected) {
-                child.kill();
+                killTreeByPid(child.pid);
                 return;
             }
             try {
@@ -154,6 +157,7 @@ export function createWorkerClient({
             } catch {
                 // The worker is already gone.
             }
+            killTreeByPid(child.pid);
         },
     };
 }

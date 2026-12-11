@@ -19,13 +19,14 @@
  * @usedBy access/index, agent/paths, agent/fs-tools
  * @exports PROTECTED_FILES, FORBIDDEN_DIRS, READ_ONLY_DIRS, NOISY_DIRS, DEFAULT_MESSAGES,
  *          isProtectedFileName, isForbiddenDirName, isReadOnlyDirName, toPosix, isInside,
- *          resolveInside, createPathAccess
+ *          realRootsOf, resolveInside, createPathAccess
  * @ai.tags paths, sandbox, access
  * @ai.hint pure
+ * @changed 2026-12-11 Ссылки корня — часть проекта: путь через них не выходит за корень.
  */
 
 import path from 'node:path';
-import { lstat as nodeLstat } from 'node:fs/promises';
+import { lstat as nodeLstat, readdir as nodeReaddir } from 'node:fs/promises';
 import { resolveRealPath } from './realpath.js';
 
 /** Names that are never readable or writable: the secrets and the keys. */
@@ -135,11 +136,70 @@ function isMissingPath(error) {
  * @exports
  * @ai.hint io
  */
+/**
+ * The real roots of the run: the root itself and the folders it links to.
+ *
+ * The house keeps its projects **beside** the workspace and links to them: the root of the
+ * run holds a link to every project of the house (`submodules -> ..\submodules`). A link of
+ * the root is therefore **part of the project**, and a path through it does not leave the
+ * working directory.
+ *
+ * A link deeper than the root is not: a link inside a project may lead anywhere, and the
+ * guard of the secrets still holds there.
+ *
+ * @param {string} base the absolute root of the run
+ * @param {{ realpath?: Function, readdir?: Function|null }} options
+ * @returns {Promise<string[]>} the real paths of the roots
+ * @exports
+ * @ai.hint io
+ */
+export async function realRootsOf(base, { realpath, readdir = null } = {}) {
+    const roots = [];
+    const realBase = await realpath(base).catch(() => base);
+    roots.push(realBase);
+    if (typeof readdir !== 'function') { return roots; }
+    let entries = [];
+    try {
+        entries = await readdir(base, { withFileTypes: true });
+    } catch {
+        return roots;
+    }
+    for (const entry of entries) {
+        if (!entry?.isSymbolicLink?.()) { continue; }
+        const real = await realpath(path.join(base, entry.name)).catch(() => null);
+        if (real) { roots.push(real); }
+    }
+    return roots;
+}
+
+/**
+ * Resolve a path of the model into an absolute path inside the root.
+ *
+ * The escape is checked twice: once for the written path (`..`), and once for the real
+ * path of the deepest existing part, so a symbolic link cannot lead out of the root.
+ *
+ * **The links of the root are the project.** The house keeps its projects beside the
+ * workspace and links to them, and a path through such a link is inside the working
+ * directory — the check is made against the real paths of the root **and** of the folders
+ * it links to.
+ *
+ * @param {string} root the absolute root of the run
+ * @param {string} relative the path of the model
+ * @param {{ forWrite?: boolean, allowRoot?: boolean,
+ *           lstat?: (path: string) => Promise<unknown>,
+ *           realpath?: (path: string) => Promise<string>,
+ *           readdir?: ((path: string, options: object) => Promise<object[]>) | null }} [options]
+ * @returns {Promise<{ abs: string, rel: string }>} the absolute path and the POSIX path
+ *   relative to the root
+ * @exports
+ * @ai.hint io
+ */
 export async function resolveInside(root, relative, {
     forWrite = false,
     allowRoot = true,
     lstat = nodeLstat,
     realpath = resolveRealPath,
+    readdir = nodeReaddir,
     messages = {},
 } = {}) {
     if (typeof relative !== 'string') throw new Error('The path must be a string.');
@@ -158,6 +218,7 @@ export async function resolveInside(root, relative, {
         if (forWrite && READ_ONLY_DIRS.test(segment)) throw new Error(words.readOnly(segment, rel));
     }
     if (lstat && realpath) {
+        const realRoots = await realRootsOf(base, { realpath, readdir });
         let probe = abs;
         for (;;) {
             // The root itself is trusted: it is the place the user gave to the run.
@@ -171,8 +232,8 @@ export async function resolveInside(root, relative, {
             }
             if (info) {
                 const real = await realpath(probe);
-                const realRoot = await realpath(base);
-                if (!isInside(realRoot, real)) throw new Error(words.symlink(rel));
+                const inside = realRoots.some((realRoot) => isInside(realRoot, real));
+                if (!inside) throw new Error(words.symlink(rel));
                 break;
             }
             const parent = path.dirname(probe);

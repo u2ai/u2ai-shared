@@ -20,6 +20,33 @@ import { spawn } from 'node:child_process';
 import { resolveRealPath } from './realpath.js';
 
 /**
+ * Kill a process of the machine and the processes it started — **without waiting**.
+ *
+ * The house starts its programs through the shell of the machine, and the shell starts them
+ * through their shims. Killing the shim alone leaves the program running — it holds its
+ * port, and the next run of the house meets it.
+ *
+ * The kill is **not awaited**: the tree is asked to die and the caller goes on. A waiting
+ * kill is a kill that blocks the whole house behind one process that may not answer, and
+ * the house has work to do.
+ *
+ * @param {number} pid
+ * @returns {void}
+ * @ai.hint pure
+ */
+export function killTreeByPid(pid) {
+    if (!pid) { return; }
+    if (process.platform === 'win32') {
+        try {
+            const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+            killer.unref?.();
+        } catch { /* taskkill is not there: the process itself is killed */ }
+        return;
+    }
+    try { process.kill(-pid, 'SIGKILL'); } catch { /* the group is not there */ }
+}
+
+/**
  * The state of a path in the shape the facade expects.
  *
  * Node.js gives the methods (`isDirectory()`), and the facade of the access reads the
@@ -178,12 +205,12 @@ export function createNativeExecutor() {
             let settled = false;
             const timer = setTimeout(() => {
                 timedOut = true;
-                child.kill();
+                killTreeByPid(child.pid);
             }, timeoutMs);
             timer.unref?.();
             const onAbort = () => {
                 timedOut = false;
-                child.kill();
+                killTreeByPid(child.pid);
             };
             signal?.addEventListener?.('abort', onAbort, { once: true });
             child.stdout?.on('data', (chunk) => { stdout += String(chunk); });

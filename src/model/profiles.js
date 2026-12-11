@@ -27,6 +27,12 @@
  *     off without a refusal, so `none` stays on its ladder.
  *   - **DeepSeek V4.1 Flash** — the completion model of the house: a window of a million
  *     tokens and no ceiling of the effort that the card names.
+ *   - **GLM-5.4, Qwen 4 Max, Qwen 4 35B-A3B** — the house holds **no card of the vendor**
+ *     for them, so their profile is the modest one: a window the model surely has, an
+ *     answer it surely gives, and the ladder of the effort every gateway takes. A request
+ *     that asks for more than the model can give is a request that fails, and a request
+ *     that asks for less is a request that answers. The `models` section of the config
+ *     raises the numbers when the card says more.
  *
  *   **The profile of a model that is not in the table is the default one**, and the config
  *   of the run may override any field of any profile — the `models` section of the config
@@ -98,6 +104,17 @@ export const MODEL_PROFILES = Object.freeze({
     // The completion model of the house: a window of a million tokens and no ceiling of
     // the effort that the card names.
     'deepseek/deepseek-v4.1-flash': { window: 1024 * 1024, maxOutput: 64 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    // **The models whose card the house does not hold.** The window and the answer are the
+    // modest ones — the house would rather get an answer than a refusal — and the ladder of
+    // the effort is the one every gateway takes. The `models` section of the config raises
+    // any of these numbers when the card of the vendor says more.
+    'z-ai/glm-5.4': { window: 256 * 1024, maxOutput: 32 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    'glm-5.4': { window: 256 * 1024, maxOutput: 32 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    'qwen/qwen4-max': { window: 512 * 1024, maxOutput: 32 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    'qwen4-max': { window: 512 * 1024, maxOutput: 32 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    // The small one of the family: a window of a quarter of a megabyte and a shorter answer.
+    'qwen/qwen4-35b-a3b': { window: 256 * 1024, maxOutput: 16 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    'qwen4-35b-a3b': { window: 256 * 1024, maxOutput: 16 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
     // The picture models have no text at all.
     'openai/gpt-image-2.6-sunburst': { window: 0, maxOutput: 0, ceiling: null, efforts: [], schemaChannel: 'auto' },
     'gpt-image-2.6-sunburst': { window: 0, maxOutput: 0, ceiling: null, efforts: [], schemaChannel: 'auto' },
