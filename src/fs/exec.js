@@ -20,6 +20,7 @@
  * @exports EXEC_LIMITS, createCommandRunner
  * @ai.tags exec, commands, access
  * @ai.hint io
+ * @changed 2026-12-13 Раннер получил `pathApi`: те же команды для удалённого корня.
  */
 
 import path from 'node:path';
@@ -35,16 +36,19 @@ export const EXEC_LIMITS = Object.freeze({
  * The runner of the commands of one root.
  *
  * @param {{ root: string, backend: object, env?: object, timeoutMs?: number, outputBytes?: number,
- *           probe?: { lstat?: Function, realpath?: Function }|null, messages?: object }} options
+ *           probe?: { lstat?: Function, realpath?: Function }|null, messages?: object,
+ *           pathApi?: object }} options
+ *   `pathApi` is the flavour of the paths: `path` of the machine by default, `path.posix`
+ *   for a remote root.
  * @returns {object} the facade of the commands
  * @exports
  * @ai.hint io
  */
-export function createCommandRunner({ root, backend, env = process.env, timeoutMs = EXEC_LIMITS.timeoutMs, outputBytes = EXEC_LIMITS.outputBytes, probe = null, messages = {} } = {}) {
+export function createCommandRunner({ root, backend, env = process.env, timeoutMs = EXEC_LIMITS.timeoutMs, outputBytes = EXEC_LIMITS.outputBytes, probe = null, messages = {}, pathApi = path } = {}) {
     if (!backend || typeof backend.run !== 'function') {
         throw new Error('The access needs a backend of the commands.');
     }
-    const base = path.resolve(String(root ?? process.cwd()));
+    const base = pathApi.resolve(String(root ?? process.cwd()));
     const limit = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : EXEC_LIMITS.timeoutMs;
 
     /**
@@ -72,6 +76,7 @@ export function createCommandRunner({ root, backend, env = process.env, timeoutM
         const { abs } = await resolveInside(base, cwd ?? '.', {
             allowRoot: true,
             messages,
+            pathApi,
             ...(typeof probe?.lstat === 'function' ? { lstat: probe.lstat } : {}),
             ...(typeof probe?.realpath === 'function' ? { realpath: probe.realpath } : {}),
         });

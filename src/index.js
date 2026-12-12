@@ -12,7 +12,7 @@
  *   - **The memory of the house** — the shared block between a parent and a worker, the
  *     frames of the protocol, the transport of the worker (`memory/`).
  *   - **The file systems** — the RAM-FS, the shared byte cache, the block of memory
- *     (`fs/`).
+ *     (`fs/`), and the remote machines over SSH (`remote/`).
  *   - **The formats** — the parser of the house: JSON, JSON5, JSON6, JSOX, TOON, YAML
  *     (`formats/`).
  *   - **The catalogue of the tools** — the tools that mean the same in every package
@@ -59,6 +59,8 @@ export * from './fs/exec.js';
 export * from './fs/native.js';
 export * from './fs/memory.js';
 export * from './fs/index.js';
+
+export * from './remote/index.js';
 
 export * from './formats/formats.js';
 export * from './formats/model-format.js';

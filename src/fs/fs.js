@@ -32,6 +32,7 @@
  * @exports ACCESS_LIMITS, formatBytes, createFileSystem
  * @ai.tags filesystem, access
  * @ai.hint io
+ * @changed 2026-12-13 Фасад получил `pathApi`: тот же фасад для удалённого корня.
  */
 
 import path from 'node:path';
@@ -76,16 +77,18 @@ export function formatBytes(bytes) {
 /**
  * The file system of one root.
  *
- * @param {{ root: string, backend: object, limits?: object, messages?: object }} options
+ * @param {{ root: string, backend: object, limits?: object, messages?: object, pathApi?: object }} options
+ *   `pathApi` is the flavour of the paths: `path` of the machine by default, `path.posix`
+ *   for a remote root. The rules are the same, the separators are not.
  * @returns {object} the facade of the files
  * @exports
  * @ai.hint io
  */
-export function createFileSystem({ root, backend, limits = {}, messages = {} } = {}) {
+export function createFileSystem({ root, backend, limits = {}, messages = {}, pathApi = path } = {}) {
     if (!backend || typeof backend.readFile !== 'function') {
         throw new Error('The access needs a backend of the file system.');
     }
-    const base = path.resolve(String(root ?? process.cwd()));
+    const base = pathApi.resolve(String(root ?? process.cwd()));
     const rules = { ...ACCESS_LIMITS, ...(limits ?? {}) };
 
     /**
@@ -97,6 +100,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
     const resolve = (relative, options = {}) => resolveInside(base, relative, {
         ...options,
         messages,
+        pathApi,
         lstat: typeof backend.lstat === 'function' ? backend.lstat : null,
         realpath: typeof backend.realpath === 'function' ? backend.realpath : null,
     });
@@ -140,7 +144,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
         }
         const before = typeof backend.stat === 'function' ? await backend.stat(abs) : null;
         if (createParents && typeof backend.mkdir === 'function') {
-            await backend.mkdir(path.dirname(abs), { recursive: true });
+            await backend.mkdir(pathApi.dirname(abs), { recursive: true });
         }
         await writeAtomic(abs, data);
         return { path: rel, bytes: data.byteLength, created: !before };
@@ -160,7 +164,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
             return;
         }
         const stamp = `${process.pid.toString(36)}-${Date.now().toString(36)}`;
-        const temporary = path.join(path.dirname(abs), `.${path.basename(abs)}.tmp-${stamp}`);
+        const temporary = pathApi.join(pathApi.dirname(abs), `.${pathApi.basename(abs)}.tmp-${stamp}`);
         try {
             await backend.writeFile(temporary, data);
             await backend.rename(temporary, abs);
@@ -223,7 +227,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
         }
         const before = typeof backend.stat === 'function' ? await backend.stat(abs) : null;
         if (createParents && typeof backend.mkdir === 'function') {
-            await backend.mkdir(path.dirname(abs), { recursive: true });
+            await backend.mkdir(pathApi.dirname(abs), { recursive: true });
         }
         await writeAtomic(abs, bytes);
         return { path: rel, bytes: bytes.byteLength, created: !before };
@@ -257,7 +261,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
         const parts = String(rel ?? '').split('/').filter((part) => part && part !== '.');
         while (parts.length) {
             parts.pop();
-            const info = await backend.stat(path.join(base, ...parts));
+            const info = await backend.stat(pathApi.join(base, ...parts));
             if (info?.isDirectory) return parts.join('/') || '.';
         }
         return null;
@@ -325,7 +329,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
                     const skip = NOISY_DIRS.test(name);
                     lines.push(`${childRel}/${skip ? '  (skipped)' : ''}`);
                     entries.push({ path: childRel, type: 'directory', size: 0 });
-                    if (!skip && level < depth) await walk(path.join(directory, name), childRel, level + 1);
+                    if (!skip && level < depth) await walk(pathApi.join(directory, name), childRel, level + 1);
                     continue;
                 }
                 const size = Number.isFinite(item?.size) ? item.size : 0;
@@ -336,7 +340,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
                     // nothing else. The link is followed only when it is directly under
                     // the root of the walk: a link deeper may lead anywhere.
                     if (!prefix && level === 1) {
-                        const linkAbs = path.join(directory, name);
+                        const linkAbs = pathApi.join(directory, name);
                         const info = await backend.stat(linkAbs).catch(() => null);
                         if (info?.isDirectory) {
                             lines.push(`${childRel}/`);
@@ -394,20 +398,20 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
          */
         const validateTree = async (abs, rel) => {
             const current = typeof backend.lstat === 'function' ? await backend.lstat(abs) : null;
-            const name = path.basename(abs);
+            const name = pathApi.basename(abs);
             if (isForbiddenDirName(name)) throw new Error(`The access is denied: ${rel}`);
             if (current?.isSymbolicLink) throw new Error(`The copy of a symbolic link is denied: ${rel}`);
             if (current?.isFile && isProtectedFileName(name)) throw new Error(`The file with the secret is not accessible: ${rel}`);
             if (!current?.isDirectory) return;
             const items = await backend.readdir(abs);
             for (const item of items) {
-                await validateTree(path.join(abs, String(item?.name ?? '')), `${rel}/${item?.name ?? ''}`);
+                await validateTree(pathApi.join(abs, String(item?.name ?? '')), `${rel}/${item?.name ?? ''}`);
             }
         };
         await validateTree(from.abs, from.rel);
         const existing = typeof backend.stat === 'function' ? await backend.stat(to.abs) : null;
         if (existing && !overwrite) throw new Error(`The path of the destination already exists: ${to.rel}`);
-        if (typeof backend.mkdir === 'function') await backend.mkdir(path.dirname(to.abs), { recursive: true });
+        if (typeof backend.mkdir === 'function') await backend.mkdir(pathApi.dirname(to.abs), { recursive: true });
         if (typeof backend.copy !== 'function') throw new Error('The backend of the file system cannot copy.');
         await backend.copy(from.abs, to.abs, { recursive: true, force: overwrite, errorOnExist: !overwrite });
         return { source: from.rel, destination: to.rel, type: info.isDirectory ? 'directory' : 'file' };
@@ -444,7 +448,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
                 const name = String(item?.name ?? '');
                 if (!name || isForbiddenDirName(name)) continue;
                 if (item?.isDirectory && NOISY_DIRS.test(name)) continue;
-                const child = path.join(directory, name);
+                const child = pathApi.join(directory, name);
                 const childRel = prefix === '.' ? name : `${prefix}/${name}`;
                 found.push({
                     path: childRel,
@@ -517,7 +521,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
         for (const entry of tree.entries) {
             if (matches.length >= limit) break;
             if (entry.type !== 'file') continue;
-            const name = path.basename(entry.path);
+            const name = pathApi.basename(entry.path);
             if (isProtectedFileName(name)) continue;
             let text;
             try {
@@ -551,6 +555,6 @@ export function createFileSystem({ root, backend, limits = {}, messages = {} } =
         search,
         readBytes,
         writeBytes,
-        toPosix,
+        toPosix: (value) => toPosix(value, pathApi),
     };
 }

@@ -77,6 +77,13 @@ const ALIASES = {
     './access-exec': './src/fs/exec.js',
     './access-native': './src/fs/native.js',
     './access-memory': './src/fs/memory.js',
+    './access-remote': './src/remote/index.js',
+    './remote': './src/remote/index.js',
+    './access-realpath': './src/fs/realpath.js',
+    // The names the packages of the house import: the entry of the manifest and the name
+    // of the file are not the same for them.
+    './mcp': './src/mcp/client.js',
+    './openai-decisions': './src/openai/decision.js',
     './assets-tools': './src/assets/tools.js',
     './assets-store': './src/assets/store.js',
     './assets-blobs': './src/assets/blobs.js',

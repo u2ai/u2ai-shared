@@ -21,6 +21,7 @@ This package is the **one place** where they live now.
 | `src/code/` | **Code Mode**: the sandbox where a program of the model runs, the bridge to the tools, the libraries, the cache of the programs, the repair of a failed program, the virtual file system |
 | `src/memory/` | **The memory of the house**: the shared block between a parent and a worker, the frames of the protocol, the transport of the worker |
 | `src/fs/` | **The file systems**: the RAM-FS, the shared byte cache, the block of memory, the rules of the paths, the files, the commands, the backends (disk and memory), the access as a facility of Code Mode |
+| `src/remote/` | **The machines of the user, over SSH**: the connection (the parameters of `~/.ssh/config`, the agent or the key, the key of the host), the files over SFTP and the commands over an exec channel as a **backend of the access**, the tunnel of a port, the mount of a directory |
 | `src/acp/` | **The protocol of the agent**: the protocol, the session, the server, the rights, the terminal, the tools, the proxy, the house |
 | `src/assets/` | **The store of the house**: the blobs, the database, the paths, the tags, the auto-tags, the tools |
 | `src/media/` | **The media**: the size of a picture, APNG, the animation, the facade of the media for a program, the rule of the data URLs, the words about the pictures |
@@ -79,6 +80,7 @@ does not have:
 | `openvector` | the tracing of a raster into a vector |
 | `@imagemagick/magick-wasm` | the wasm of ImageMagick |
 | `@stdlib/math-base-special-*` | the special functions of the mathematics |
+| `ssh2`, `node-ssh` | the machines of the user over SSH (`@u2ai/shared/remote`) |
 
 The dependencies of the shared package are taken from the packages of the house, which
 already have them — a junction in `node_modules`, the same way the packages take each
@@ -89,6 +91,35 @@ URLs.
 ```sh
 node scripts/link-deps.mjs
 ```
+
+> An `npm install` in this package re-creates the junctions of the dependencies from the
+> relative paths of the lockfile, and those paths were written from another view of the
+> tree. When a dependency answers `ERR_MODULE_NOT_FOUND` after an install, delete the
+> broken junctions in `node_modules` and run `node scripts/link-deps.mjs` again.
+
+## The remote machines
+
+`@u2ai/shared/remote` reaches another machine over the SSH the user already has — the same
+`~/.ssh/config`, the same keys and agent, the same `known_hosts`. The access of the house
+does not know how the disk is reached, so a remote machine is the **same access** with two
+other backends:
+
+```js
+import { createSshAccess } from '@u2ai/shared/remote';
+
+const access = await createSshAccess({ host: '192.168.0.200' }, { root: '/home/u2re-dev/TestDir' });
+await access.fs.writeText('notes/todo.md', '# todo');      // SFTP, atomic, inside the root
+const answer = await access.exec.run('uname', ['-srm']);    // an exec channel, quoted for POSIX
+await access.close();
+```
+
+The rules of the paths, the limits, the refusal of the secret files and the atomic write
+are the code of `src/fs/` — nothing is re-implemented for the network; the paths are POSIX
+(`path.posix`) even when the process runs on Windows. A port of the remote machine is
+opened here with `openSshTunnel`, and a directory of it is mounted as a directory (or a
+disk) of this one with `mountRemote` when `sshfs` or `rclone` is installed. `node:vfs` is
+not an answer for this: its providers are synchronous, and a file system over a network
+cannot be.
 
 ## The rule of the move
 

@@ -23,6 +23,8 @@
  * @ai.tags paths, sandbox, access
  * @ai.hint pure
  * @changed 2026-12-11 Ссылки корня — часть проекта: путь через них не выходит за корень.
+ * @changed 2026-12-13 У правил появился `pathApi`: те же правила для локального корня и
+ *          для удалённого (`path.posix`).
  */
 
 import path from 'node:path';
@@ -94,25 +96,29 @@ export function isReadOnlyDirName(name) {
 /**
  * Rewrite a relative path with forward slashes.
  * @param {string} relative
+ * @param {object} [pathApi] the flavour of the paths: `path` of the machine, or
+ *   `path.posix` for a remote one
  * @returns {string}
  * @exports
  * @ai.hint pure
  */
-export function toPosix(relative) {
-    return String(relative ?? '').split(path.sep).join('/');
+export function toPosix(relative, pathApi = path) {
+    return String(relative ?? '').split(pathApi.sep).join('/');
 }
 
 /**
  * Whether the candidate is the root itself or a path under it.
  * @param {string} root
  * @param {string} candidate
+ * @param {object} [pathApi] the flavour of the paths: `path` of the machine, or
+ *   `path.posix` for a remote one
  * @returns {boolean}
  * @exports
  * @ai.hint pure
  */
-export function isInside(root, candidate) {
-    const relative = path.relative(root, candidate);
-    return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+export function isInside(root, candidate, pathApi = path) {
+    const relative = pathApi.relative(root, candidate);
+    return relative === '' || (!pathApi.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${pathApi.sep}`));
 }
 
 /** Whether a failed filesystem lookup means only that the path is absent. */
@@ -148,12 +154,12 @@ function isMissingPath(error) {
  * guard of the secrets still holds there.
  *
  * @param {string} base the absolute root of the run
- * @param {{ realpath?: Function, readdir?: Function|null }} options
+ * @param {{ realpath?: Function, readdir?: Function|null, pathApi?: object }} options
  * @returns {Promise<string[]>} the real paths of the roots
  * @exports
  * @ai.hint io
  */
-export async function realRootsOf(base, { realpath, readdir = null } = {}) {
+export async function realRootsOf(base, { realpath, readdir = null, pathApi = path } = {}) {
     const roots = [];
     const realBase = await realpath(base).catch(() => base);
     roots.push(realBase);
@@ -166,7 +172,7 @@ export async function realRootsOf(base, { realpath, readdir = null } = {}) {
     }
     for (const entry of entries) {
         if (!entry?.isSymbolicLink?.()) { continue; }
-        const real = await realpath(path.join(base, entry.name)).catch(() => null);
+        const real = await realpath(pathApi.join(base, entry.name)).catch(() => null);
         if (real) { roots.push(real); }
     }
     return roots;
@@ -188,7 +194,10 @@ export async function realRootsOf(base, { realpath, readdir = null } = {}) {
  * @param {{ forWrite?: boolean, allowRoot?: boolean,
  *           lstat?: (path: string) => Promise<unknown>,
  *           realpath?: (path: string) => Promise<string>,
- *           readdir?: ((path: string, options: object) => Promise<object[]>) | null }} [options]
+ *           readdir?: ((path: string, options: object) => Promise<object[]>) | null,
+ *           pathApi?: object, messages?: object }} [options]
+ *   `pathApi` is the flavour of the paths: `path` of the machine by default, `path.posix`
+ *   for a remote root — the rules are the same, the separators are not.
  * @returns {Promise<{ abs: string, rel: string }>} the absolute path and the POSIX path
  *   relative to the root
  * @exports
@@ -200,16 +209,17 @@ export async function resolveInside(root, relative, {
     lstat = nodeLstat,
     realpath = resolveRealPath,
     readdir = nodeReaddir,
+    pathApi = path,
     messages = {},
 } = {}) {
     if (typeof relative !== 'string') throw new Error('The path must be a string.');
     if (relative.includes('\0')) throw new Error('The path contains a NUL.');
     const words = { ...DEFAULT_MESSAGES, ...(messages ?? {}) };
-    const base = path.resolve(String(root));
+    const base = pathApi.resolve(String(root));
     const cleaned = relative.trim() === '' || relative.trim() === '.' ? '.' : relative.trim();
-    const abs = path.resolve(base, cleaned);
-    if (!isInside(base, abs)) throw new Error(words.outside(relative));
-    const rel = toPosix(path.relative(base, abs));
+    const abs = pathApi.resolve(base, cleaned);
+    if (!isInside(base, abs, pathApi)) throw new Error(words.outside(relative));
+    const rel = toPosix(pathApi.relative(base, abs), pathApi);
     if (rel === '' && !allowRoot) throw new Error('A path to a file is needed, not to the root.');
     const segments = rel ? rel.split('/') : [];
     for (const [index, segment] of segments.entries()) {
@@ -218,7 +228,7 @@ export async function resolveInside(root, relative, {
         if (forWrite && READ_ONLY_DIRS.test(segment)) throw new Error(words.readOnly(segment, rel));
     }
     if (lstat && realpath) {
-        const realRoots = await realRootsOf(base, { realpath, readdir });
+        const realRoots = await realRootsOf(base, { realpath, readdir, pathApi });
         let probe = abs;
         for (;;) {
             // The root itself is trusted: it is the place the user gave to the run.
@@ -232,11 +242,11 @@ export async function resolveInside(root, relative, {
             }
             if (info) {
                 const real = await realpath(probe);
-                const inside = realRoots.some((realRoot) => isInside(realRoot, real));
+                const inside = realRoots.some((realRoot) => isInside(realRoot, real, pathApi));
                 if (!inside) throw new Error(words.symlink(rel));
                 break;
             }
-            const parent = path.dirname(probe);
+            const parent = pathApi.dirname(probe);
             if (parent === probe) break;
             probe = parent;
         }
@@ -247,13 +257,13 @@ export async function resolveInside(root, relative, {
 /**
  * The access of one root: the root itself and the resolver of the paths.
  *
- * @param {{ root: string, lstat?: Function, realpath?: Function }} options
+ * @param {{ root: string, lstat?: Function, realpath?: Function, pathApi?: object }} options
  * @returns {{ root: string, resolve: (relative: string, options?: object) => Promise<{ abs: string, rel: string }> }}
  * @exports
  * @ai.hint pure
  */
-export function createPathAccess({ root, lstat = null, realpath = null } = {}) {
-    const base = path.resolve(String(root ?? process.cwd()));
+export function createPathAccess({ root, lstat = null, realpath = null, pathApi = path } = {}) {
+    const base = pathApi.resolve(String(root ?? process.cwd()));
     return {
         root: base,
         /**
@@ -263,6 +273,7 @@ export function createPathAccess({ root, lstat = null, realpath = null } = {}) {
          */
         resolve: (relative, options = {}) => resolveInside(base, relative, {
             ...options,
+            pathApi,
             ...(typeof options.lstat === 'function' || typeof lstat === 'function'
                 ? { lstat: options.lstat ?? lstat }
                 : {}),

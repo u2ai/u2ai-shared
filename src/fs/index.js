@@ -36,10 +36,12 @@ export { createFlatFileSystem, FLATFS_LIMITS, flatNote } from './flatfs.js';
  *
  * @param {{ root?: string, fs?: object|null, exec?: object|null, env?: object,
  *           limits?: object, timeoutMs?: number, messages?: object,
- *           flat?: boolean, preload?: boolean, preloadBytes?: number }} [options]
+ *           flat?: boolean, preload?: boolean, preloadBytes?: number, pathApi?: object }} [options]
  *   `flat` — the files are served from the memory first, and the disk after. The
  *   memory is filled by the preload.
  *   `preload` — the files of the project are read into the memory before the run.
+ *   `pathApi` — the flavour of the paths: `path` of the machine by default, `path.posix`
+ *   for a remote root (the backends of a remote machine are built in `remote/`).
  * @returns {{ root: string, fs: object, exec: object, flat: object|null }}
  * @exports
  * @ai.hint io
@@ -55,22 +57,24 @@ export function createAccess({
     flat = false,
     preload = false,
     preloadBytes = undefined,
+    pathApi = path,
 } = {}) {
-    const base = path.resolve(String(root ?? process.cwd()));
+    const base = pathApi.resolve(String(root ?? process.cwd()));
     // The flat file system: the memory first, the disk after. The preload fills the
     // memory before the run, and the note of a path says where the code lives.
-    const flatFs = flat ? createFlatFileSystem({ disk: fs, root: base, preloadBytes }) : null;
+    const flatFs = flat ? createFlatFileSystem({ disk: fs, root: base, maxPreloadBytes: preloadBytes }) : null;
     const fileBackend = flatFs ? flatFs.backend : (fs ?? createNativeFileSystem());
     const execBackend = exec ?? createNativeExecutor();
     const access = {
         root: base,
-        fs: createFileSystem({ root: base, backend: fileBackend, limits, messages }),
+        fs: createFileSystem({ root: base, backend: fileBackend, limits, messages, pathApi }),
         exec: createCommandRunner({
             root: base,
             backend: execBackend,
             env,
             timeoutMs,
             messages,
+            pathApi,
             probe: {
                 lstat: typeof fileBackend.lstat === 'function' ? fileBackend.lstat : null,
                 realpath: typeof fileBackend.realpath === 'function' ? fileBackend.realpath : null,
