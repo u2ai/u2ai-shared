@@ -69,7 +69,7 @@ export async function loadSshModules() {
         const module = await import('node-ssh');
         return { NodeSSH: module.NodeSSH ?? module.default?.NodeSSH };
     } catch (error) {
-        throw new Error(`The remote layer needs the packages ssh2 and node-ssh: npm install ssh2 node-ssh (${error?.message ?? error})`);
+        throw new Error(`The remote layer needs the packages ssh2 and node-ssh — the optional dependencies of @u2ai/shared are not installed here (${error?.message ?? error})`);
     }
 }
 
