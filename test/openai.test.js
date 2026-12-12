@@ -26,7 +26,8 @@ import {
     textPart,
 } from '../src/openai/responses.js';
 import { fallbackChain, fallbackModels, fallbackWorthy, modelRefusal } from '../src/openai/fallback.js';
-import { requestTimeoutMs, resolveBackends, streamUnsupported } from '../src/openai/client.js';
+import { createClient, requestTimeoutMs, resolveBackends, streamUnsupported } from '../src/openai/client.js';
+import { toChatBody } from '../src/openai/chat.js';
 import { buildDecisionBody, parseDecisionAnswer } from '../src/openai/decision.js';
 
 const SCHEMA = {
@@ -116,8 +117,7 @@ test('the schema travels as a tool when the role has other tools', () => {
 
 test('the schema travels as the rule of the text when the role has no other tool', () => {
     const body = buildResponsesBody({ model: 'm', schema: SCHEMA, schemaName: 'answer' });
-    assert.equal(body.text.format.type, 'json_schema');
-    assert.equal(body.text.format.name, 'answer');
+    assert.equal(body.text.format.type, 'json_schema');    assert.equal(body.text.format.name, 'answer');
     assert.equal(body.tools, undefined);
 });
 
@@ -125,6 +125,84 @@ test('the two doors of the schema are open at once when the role asks for it', (
     const body = buildResponsesBody({ model: 'm', schema: SCHEMA, schemaName: 'answer', schemaChannel: 'both' });
     assert.equal(body.text.format.name, 'answer');
     assert.equal(body.tools.length, 1);
+});
+
+test('the session of the provider travels when the caller names it', () => {
+    const body = buildResponsesBody({ model: 'm', input: 'x', sessionId: 'run-42' });
+    assert.equal(body.session_id, 'run-42');
+    // The id is bounded the way the gateway bounds it.
+    const long = buildResponsesBody({ model: 'm', input: 'x', sessionId: 'x'.repeat(400) });
+    assert.equal(long.session_id.length, 256);
+    // A session nobody named is not in the body at all: a host that does not know the
+    // field must never see it.
+    assert.equal(buildResponsesBody({ model: 'm', input: 'x' }).session_id, undefined);
+    assert.equal(buildResponsesBody({ model: 'm', input: 'x', sessionId: '  ' }).session_id, undefined);
+});
+
+test('the switch of the strict schema travels only next to a schema', () => {
+    const withSchema = buildResponsesBody({ model: 'm', input: 'x', schema: SCHEMA, structuredOutputs: true });
+    assert.equal(withSchema.structured_outputs, true);
+    // A switch of a strict answer without a schema says nothing.
+    assert.equal(buildResponsesBody({ model: 'm', input: 'x', structuredOutputs: true }).structured_outputs, undefined);
+    // And nobody asked for it — it is not in the body.
+    assert.equal(buildResponsesBody({ model: 'm', input: 'x', schema: SCHEMA }).structured_outputs, undefined);
+});
+
+test('the fields of the gateway travel on the chat route too', () => {
+    const body = buildResponsesBody({
+        model: 'm', input: 'x', schema: SCHEMA, schemaName: 'answer', sessionId: 'run-42', structuredOutputs: true,
+    });
+    const chat = toChatBody(body);
+    assert.equal(chat.session_id, 'run-42');
+    assert.equal(chat.structured_outputs, true);
+    assert.equal(chat.response_format.type, 'json_schema');
+    // Nothing was asked for — nothing is sent.
+    assert.equal(toChatBody(buildResponsesBody({ model: 'm', input: 'x' })).session_id, undefined);
+});
+
+test('the key of the cache of the prompt travels only when it is asked for', () => {
+    const body = buildResponsesBody({ model: 'm', input: 'x', promptCacheKey: ' house ' });
+    assert.equal(body.prompt_cache_key, 'house');
+    // The cache belongs to the host, and not every host names the key: nobody sends it by default.
+    assert.equal(buildResponsesBody({ model: 'm', input: 'x' }).prompt_cache_key, undefined);
+    assert.equal(toChatBody(body).prompt_cache_key, 'house');
+});
+
+test('a session the host refuses in the body travels as a header', async () => {
+    const original = globalThis.fetch;
+    const calls = [];
+    const chunk = (payload) => (async function* () { yield Buffer.from(JSON.stringify(payload)); })();
+    globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ headers: init.headers, body });
+        if ('session_id' in body) {
+            return {
+                status: 400,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                body: chunk({ error: { message: "Unknown parameter: 'session_id'.", param: 'session_id' } }),
+            };
+        }
+        return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            body: chunk({ id: 'resp_1', status: 'completed', model: 'm', output: [] }),
+        };
+    };
+    try {
+        const client = await createClient({
+            config: { model: 'm', baseURL: 'https://example.test/api/v1', apiKey: 'k', retries: 0 },
+            env: {},
+        });
+        await client.responses.create({ input: 'hi', sessionId: 'run-42' });
+    } finally {
+        globalThis.fetch = original;
+    }
+    assert.equal(calls.length, 2, 'the call is repeated once, without the field');
+    assert.equal(calls[0].body.session_id, 'run-42');
+    assert.equal(calls[0].headers['X-Session-Id'], undefined);
+    assert.equal(calls[1].body.session_id, undefined);
+    // RouterAI takes the session as a header as well, so it survives the refusal.
+    assert.equal(calls[1].headers['X-Session-Id'], 'run-42');
 });
 
 test('the input parts are built', () => {

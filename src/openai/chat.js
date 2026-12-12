@@ -19,6 +19,10 @@ export const CHAT_PATH = 'chat/completions';
 const REJECTABLE = Object.freeze([
     'stream_options', 'reasoning_effort', 'max_completion_tokens', 'response_format',
     'parallel_tool_calls', 'service_tier', 'tool_choice', 'temperature', 'top_p',
+    // The fields of a gateway: RouterAI names them on the chat route too.
+    'session_id', 'structured_outputs',
+    // The key of the cache of the prompt: a field of the OpenAI API, not of every host.
+    'prompt_cache_key',
 ]);
 
 /**
@@ -34,6 +38,11 @@ const REJECTABLE = Object.freeze([
  */
 export const RESPONSES_REJECTABLE = Object.freeze([
     'reasoning', 'text', 'truncation', 'store', 'verbosity', 'service_tier',
+    // The fields of a gateway: RouterAI names them, and a host that does not know them
+    // refuses them by name — then the field goes away and the call is repeated once.
+    'session_id', 'structured_outputs', 'previous_response_id',
+    // The key of the cache of the prompt: a field of the OpenAI API, not of every host.
+    'prompt_cache_key',
 ]);
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -303,7 +312,7 @@ function pushItem(messages, item) {
  * Responses body → Chat Completions body. `instructions` becomes the leading system message,
  * `input` items become messages, and the options chat hosts understand are copied under chat names.
  * Fields with no chat meaning (store, background, previous_response_id, include, truncation,
- * prompt_cache_key, text.verbosity, reasoning.mode) are dropped.
+ * text.verbosity, reasoning.mode) are dropped.
  * @param {object} body Responses API request body
  * @param {{ includeUsage?: boolean, withReasoning?: boolean }} [options]
  * @returns {object}
@@ -348,6 +357,14 @@ export function toChatBody(body = {}, { includeUsage = true, withReasoning = tru
     // body.reasoning.mode is a Responses/gateway field with no chat spelling: chatGaps names it.
     const format = chatResponseFormat(body.text?.format);
     if (format) chatBody.response_format = format;
+    // **The fields of a gateway.** RouterAI takes `session_id` on both routes: the chat
+    // route groups the requests of one dialog the same way the Responses route does.
+    // `structured_outputs` is its switch of the strict schema, and it sits next to the
+    // schema on the chat route as well.
+    if (textOf(body.session_id)) chatBody.session_id = body.session_id;
+    if (body.structured_outputs === true && format) chatBody.structured_outputs = true;
+    // The key of the cache of the prompt is spelled the same way on the chat route.
+    if (textOf(body.prompt_cache_key)) chatBody.prompt_cache_key = body.prompt_cache_key;
     return chatBody;
 }
 

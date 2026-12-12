@@ -110,6 +110,14 @@ export function functionTool(name, description, parameters) {
  * @param {string|null} [params.truncation]
  * @param {boolean} [params.stream]
  * @param {string|null} [params.previousResponseId]
+ * @param {string|null} [params.sessionId] the id of the session of the provider: the requests
+ *   of one dialog share it, so the provider groups them.
+ * @param {boolean|null} [params.structuredOutputs] the provider switch of the strict JSON
+ *   schema: some gateways (RouterAI among them) name it so next to the schema itself.
+ * @param {string|null} [params.promptCacheKey] the key of the cache of the prompt: a host
+ *   that caches the prompt uses it to route the equal prompts of different callers to one
+ *   cache. It is **not** a field of every host — RouterAI does not name it — so it travels
+ *   only when the caller asks for it.
  * @param {string|null} [params.toolChoice]
  * @param {boolean|null} [params.parallelToolCalls]
  * @returns {object} the request body
@@ -138,6 +146,9 @@ export function buildResponsesBody({
     verbosity = null,
     stream = false,
     previousResponseId = null,
+    sessionId = null,
+    structuredOutputs = null,
+    promptCacheKey = null,
     toolChoice = null,
     parallelToolCalls = null,
 } = {}) {
@@ -146,6 +157,16 @@ export function buildResponsesBody({
     const clean = scrubDataUrls(textOf(instructions));
     if (clean.text.trim()) body.instructions = clean.text;
     if (previousResponseId) body.previous_response_id = previousResponseId;
+    // **The session of the provider.** Not every API has one: the OpenAI Responses API
+    // names `previous_response_id` (one answer carries the next), and RouterAI names
+    // `session_id` — an id that **groups** the requests of one dialog or one agent workflow
+    // (up to 256 characters, and it may also travel as the header `X-Session-Id`). The two
+    // are not the same thing and do not replace each other: the first continues an answer,
+    // the second groups requests. So the house sends what the caller names, and a host that
+    // does not know the field refuses it by name — the client drops it and asks again.
+    if (typeof sessionId === 'string' && sessionId.trim()) {
+        body.session_id = sessionId.trim().slice(0, 256);
+    }
 
     // Input: a ready item list is passed through, text and parts are packed into one user message.
     //
@@ -262,6 +283,27 @@ export function buildResponsesBody({
     if (store) body.store = true;
     if (textOf(truncation)) body.truncation = truncation;
     if (stream) body.stream = true;
+    // **The switch of the strict schema.** The schema itself travels as `text.format`, and
+    // some gateways want the answer to be told that the schema is strict: RouterAI names
+    // this switch `structured_outputs` and lists it among the parameters of the model. It
+    // is **not** in the specification of the route, so it is sent only when the caller asks
+    // for it, and only where the schema is really in the body — a switch of a strict
+    // answer without a schema says nothing.
+    //
+    // The host that does not know the field refuses it by name, and the client drops it and
+    // asks again — so this costs nothing where it is not wanted.
+    if (structuredOutputs === true && (isRecord(body.text?.format) || toolList.length)) {
+        body.structured_outputs = true;
+    }
+    // **The key of the cache of the prompt.** The cache itself is the host's: RouterAI
+    // caches the prompt on its own and bills the reading and the writing apart, and its
+    // specification has no field to steer the cache. The OpenAI API names one —
+    // `prompt_cache_key` — and it only raises the chance that the equal prompts of
+    // different callers meet in one cache. So the field travels when it is asked for, and
+    // a host that does not know it refuses it by name: the client drops it and asks again.
+    if (typeof promptCacheKey === 'string' && promptCacheKey.trim()) {
+        body.prompt_cache_key = promptCacheKey.trim();
+    }
     return body;
 }
 
