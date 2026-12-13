@@ -19,7 +19,7 @@
  * @depends openai/errors, media/data-urls
  * @usedBy openai/client, roles/index, agent/autocomplete
  * @exports buildResponsesBody, parseResponse, extractToolCalls, imagePart, textPart, functionTool,
- *          parseJsonText, createStreamReducer, outputText, refusalText, normalizeUsage
+ *          parseJsonText, createStreamReducer, outputText, refusalText, normalizeUsage, reasoningOf
  * @ai.tags responses
  * @ai.hint pure
  */
@@ -453,12 +453,37 @@ export function parseResponse(raw, { schemaName = null } = {}) {
         text,
         data,
         toolCalls,
+        reasoning: reasoningOf(raw),
         usage: normalizeUsage(raw?.usage),
         refusal: refusalText(raw),
         error: raw?.error ?? null,
         schemaAnswer: Boolean(schemaCall),
         raw,
     };
+}
+
+/**
+ * The thinking of the model in a finished response: the summaries and the texts of the
+ * `reasoning` items of the output.
+ *
+ * A gateway that does not stream the thinking sends it only here, and an answer that is
+ * read without a stream would otherwise lose it.
+ *
+ * @param {object} raw the response of the API
+ * @returns {string} the thinking as text, or an empty string
+ * @exports
+ * @ai.hint pure
+ */
+export function reasoningOf(raw) {
+    const parts = [];
+    for (const item of Array.isArray(raw?.output) ? raw.output : []) {
+        if (item?.type !== 'reasoning') continue;
+        const list = [...(Array.isArray(item.summary) ? item.summary : []), ...(Array.isArray(item.content) ? item.content : [])];
+        for (const part of list) {
+            if (typeof part?.text === 'string' && part.text) parts.push(part.text);
+        }
+    }
+    return parts.join('\n').trim();
 }
 /** Built-in tool kinds the reducer reports as progress. */
 const BUILTIN_KINDS = {
@@ -498,9 +523,35 @@ export function createStreamReducer({ emit = () => {} } = {}) {
     const items = new Map();            // output_index -> item (as added)
     const textByItem = new Map();       // item_id -> accumulated text
     const argsByItem = new Map();       // item_id -> accumulated arguments
+    const reasoningByItem = new Map();  // item_id -> accumulated thinking
+    const reasoningDone = new Set();    // the items whose end was announced
 
     const notify = (event) => { try { emit(event); } catch { /* observers never break a request */ } };
     const kindOf = (item) => BUILTIN_KINDS[item?.type] ?? null;
+    const reasoningKey = (event) => event.item_id ?? `#${event.output_index}`;
+    /**
+     * Add a piece of the thinking of an item and announce it.
+     * @param {string} id
+     * @param {string} text
+     * @param {string|null} itemId
+     * @returns {void}
+     */
+    const addReasoning = (id, text, itemId = null) => {
+        if (!text) return;
+        reasoningByItem.set(id, `${reasoningByItem.get(id) ?? ''}${text}`);
+        notify({ type: 'reasoning.delta', text, itemId });
+    };
+    /**
+     * Announce the end of the thinking of an item, once.
+     * @param {string} id
+     * @param {string|null} itemId
+     * @returns {void}
+     */
+    const finishReasoning = (id, itemId = null) => {
+        if (reasoningDone.has(id)) return;
+        reasoningDone.add(id);
+        notify({ type: 'reasoning.done', text: reasoningByItem.get(id) ?? '', itemId });
+    };
 
     /**
      * Apply one raw stream event and emit the matching application event.
@@ -563,13 +614,27 @@ export function createStreamReducer({ emit = () => {} } = {}) {
                 notify({ type: 'refusal.done', text: String(event.refusal ?? '') });
                 break;
             case 'response.reasoning_summary_text.delta':
-            case 'response.reasoning_text.delta':
-                notify({ type: 'reasoning.delta', text: String(event.delta ?? ''), itemId: event.item_id ?? null });
+            case 'response.reasoning_text.delta': {
+                const id = reasoningKey(event);
+                addReasoning(id, String(event.delta ?? ''), event.item_id ?? null);
                 break;
+            }
             case 'response.reasoning_summary_text.done':
-            case 'response.reasoning_text.done':
-                notify({ type: 'reasoning.done', text: String(event.text ?? ''), itemId: event.item_id ?? null });
+            case 'response.reasoning_text.done': {
+                const id = reasoningKey(event);
+                // A gateway may send the whole text at once, without the deltas before it.
+                if (!reasoningByItem.has(id)) addReasoning(id, String(event.text ?? ''), event.item_id ?? null);
+                finishReasoning(id, event.item_id ?? null);
                 break;
+            }
+            case 'response.reasoning_summary_part.added':
+                notify({ type: 'reasoning.part', itemId: event.item_id ?? null, index: event.summary_index ?? null });
+                break;
+            case 'response.reasoning_summary_part.done': {
+                const id = reasoningKey(event);
+                if (!reasoningByItem.get(id)) addReasoning(id, String(event.part?.text ?? ''), event.item_id ?? null);
+                break;
+            }
             case 'response.function_call_arguments.delta': {
                 const id = event.item_id ?? `#${event.output_index}`;
                 const delta = String(event.delta ?? '');
@@ -593,6 +658,16 @@ export function createStreamReducer({ emit = () => {} } = {}) {
                 const item = event.item ?? items.get(event.output_index) ?? {};
                 items.set(event.output_index, item);
                 if (kindOf(item)) notify({ type: 'builtin.done', kind: kindOf(item), itemId: item.id ?? null, item });
+                if (item?.type === 'reasoning') {
+                    // The thinking that came only with the finished item: the summary of the
+                    // item, when the stream carried no delta of it.
+                    const id = item.id ?? `#${event.output_index}`;
+                    if (!reasoningByItem.get(id)) {
+                        const whole = reasoningOf({ output: [item] });
+                        addReasoning(id, whole, item.id ?? null);
+                    }
+                    finishReasoning(id, item.id ?? null);
+                }
                 notify({ type: 'item.done', item });
                 break;
             }
@@ -600,6 +675,11 @@ export function createStreamReducer({ emit = () => {} } = {}) {
             case 'response.failed':
             case 'response.incomplete':
                 response = event.response ?? response;
+                // A stream may end without the `.done` of the thinking; the panel has to
+                // get the end of it all the same.
+                for (const id of [...reasoningByItem.keys()]) {
+                    finishReasoning(id, id.startsWith('#') ? null : id);
+                }
                 break;
             case 'error': {
                 // Shape: { type:'error', error:{ type, code, message, param } } (nested) or flat { code, message }.
@@ -673,6 +753,12 @@ export function createStreamReducer({ emit = () => {} } = {}) {
          * @ai.hint pure
          */
         partialText() { return [...textByItem.values()].join(''); },
+        /**
+         * The thinking of the model accumulated so far.
+         * @returns {string}
+         * @ai.hint pure
+         */
+        get reasoning() { return [...reasoningByItem.values()].join('\n').trim(); },
     };
 }
 

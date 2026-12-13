@@ -20,13 +20,16 @@
  *
  *   Библиотека опциональна: без неё читается APNG через WebCodecs, а пишется — никак.
  *
- * @depends none
+ * @depends utils/optional
  * @usedBy media/animation
  * @exports APNG_AVAILABLE, readApng, writeApng
  * @ai.tags media, apng, animation
  * @ai.hint io
  * @changed 2026-12-02 APNG: чтение и запись через upng-js.
+ * @changed 2026-12-13 Библиотека ищется и в пакете, который её использует.
  */
+
+import { loadOptional } from '../utils/optional.js';
 
 /**
  * The module of `upng-js`, or null when the package has no such library.
@@ -40,7 +43,9 @@ let upngModule = null;
  */
 async function upngOf() {
     if (!upngModule) {
-        upngModule = import('upng-js').then((module) => module?.default ?? module).catch(() => null);
+        // The library is not declared by the shared package: it lives in the package that
+        // needs the APNG (the images), and the loader looks there too.
+        upngModule = loadOptional('upng-js').then((module) => (module ? (module.default ?? module) : null));
     }
     return upngModule;
 }

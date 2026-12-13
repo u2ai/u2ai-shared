@@ -317,3 +317,36 @@ test('the decision route asks a question with a reason', () => {
     const answer = parseDecisionAnswer({ answers: { q: 0.9 }, model: 'm' });
     assert.equal(answer.answers.q, 0.9);
 });
+
+test('the thinking of the stream is accumulated, and its end is announced', () => {
+    const events = [];
+    const reducer = createStreamReducer({ emit: (event) => events.push(event) });
+    reducer.handle({ type: 'response.created', response: { id: 'r1', status: 'in_progress', model: 'm' } });
+    reducer.handle({ type: 'response.output_item.added', output_index: 0, item: { id: 'rs_1', type: 'reasoning' } });
+    reducer.handle({ type: 'response.reasoning_summary_text.delta', item_id: 'rs_1', delta: 'Сначала ' });
+    reducer.handle({ type: 'response.reasoning_summary_text.delta', item_id: 'rs_1', delta: 'читаю правила.' });
+    // The stream ends without the `.done` of the thinking: the end is announced all the same.
+    reducer.handle({ type: 'response.completed', response: { id: 'r1', status: 'completed', output: [] } });
+    assert.deepEqual(
+        events.filter((event) => String(event.type).startsWith('reasoning')).map((event) => event.type),
+        ['reasoning.start', 'reasoning.delta', 'reasoning.delta', 'reasoning.done'],
+    );
+    assert.equal(events.at(-1).text, 'Сначала читаю правила.');
+    assert.equal(reducer.reasoning, 'Сначала читаю правила.');
+});
+
+test('the thinking that comes only with the finished item is not lost', () => {
+    const events = [];
+    const reducer = createStreamReducer({ emit: (event) => events.push(event) });
+    reducer.handle({
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: { id: 'rs_2', type: 'reasoning', summary: [{ type: 'summary_text', text: 'Готово.' }] },
+    });
+    assert.deepEqual(events.map((event) => event.type), ['reasoning.delta', 'reasoning.done', 'item.done']);
+    assert.equal(events[1].text, 'Готово.');
+    // An answer that is read without a stream keeps the thinking of the items.
+    const parsed = parseResponse({ output: [{ type: 'reasoning', summary: [{ type: 'summary_text', text: 'Готово.' }] }] });
+    assert.equal(parsed.reasoning, 'Готово.');
+    assert.equal(parseResponse({ output: [] }).reasoning, '');
+});

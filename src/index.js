@@ -75,6 +75,7 @@ export * from './media/animation.js';
 export * from './media/code-media.js';
 export * from './media/tools.js';
 export * from './utils/child-log.js';
+export * from './utils/optional.js';
 export * from './model/profiles.js';
 export * from './model/refs.js';
 

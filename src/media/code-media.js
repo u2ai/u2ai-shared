@@ -25,15 +25,17 @@
  *   бросают при вызове без `new`, а мост библиотек зовёт члены именно так. Поэтому
  *   нативный путь — это отдельная работа над мостом, а пока фасад отвечает данными.
  *
- * @depends none
+ * @depends media/image-size, utils/optional
  * @usedBy u2ai-webdev/agent/tools
  * @exports MEDIA_NAMES, MEDIA_FUNCTIONS, mediaDecode, mediaInfo, mediaFrames
  * @ai.tags house, code-mode, media, webcodecs, video, animation
  * @ai.hint io
  * @changed 2026-12-02 Фасад WebCodecs: декодер, сведения о файле и кадры анимации.
+ * @changed 2026-12-13 Библиотека ищется и в пакете, который её использует.
  */
 
 import { readAnimationInfo, detectMediaMime } from './image-size.js';
+import { loadOptional } from '../utils/optional.js';
 
 /**
  * The names of the operations над медиа.
@@ -60,7 +62,10 @@ let webcodecsModule = null;
  */
 async function webcodecsOf() {
     if (!webcodecsModule) {
-        webcodecsModule = import('@napi-rs/webcodecs').catch(() => null);
+        // The library is not declared by the shared package: it lives in the package that
+        // decodes the frames, and the loader looks there too.
+        webcodecsModule = loadOptional('@napi-rs/webcodecs')
+            .then((module) => (module ? (module.ImageDecoder ? module : (module.default ?? module)) : null));
     }
     return webcodecsModule;
 }
