@@ -42,6 +42,7 @@ export * from './code/code-pixels.js';
 export * from './code/code-colors.js';
 export * from './code/code-formats.js';
 export * from './code/code-vfs.js';
+export * from './code/code-check.js';
 export * from './code/agent-code-mode.js';
 
 export * from './memory/shared.js';

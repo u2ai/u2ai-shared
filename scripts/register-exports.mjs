@@ -55,6 +55,7 @@ const ALIASES = {
     './code-colors': './src/code/code-colors.js',
     './code-formats': './src/code/code-formats.js',
     './code-vfs': './src/code/code-vfs.js',
+    './code-check': './src/code/code-check.js',
     './agent-code-mode': './src/code/agent-code-mode.js',
     './agent-paths': './src/fs/agent-paths.js',
     './agent-paths-words': './src/fs/agent-paths-words.js',
