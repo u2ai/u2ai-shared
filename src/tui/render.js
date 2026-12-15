@@ -8,6 +8,11 @@
  *   line at the bottom. The layout is built as plain text first, so it can be tested
  *   without a terminal.
  *
+ *   The left pane shows the stages of the run, or — for a shell that waits for the work
+ *   of the operator — the dialog of the operator and the agent. The name in the header
+ *   and the row of the hints come from the state, so every package of the house speaks
+ *   its own name in the same shell.
+ *
  * @depends cli/stdio
  * @usedBy tui/app
  * @exports truncate, formatStatusRow, markdownSegments, thoughtLineCount, wrapThought,
@@ -250,13 +255,36 @@ function visibleStages(state, rows) {
 }
 
 /**
+ * One entry of the dialog as one row of the left pane.
+ *
+ * A prompt of the operator is a line of the dialog, and an answer is a line too: the pane
+ * shows the first line of the answer, and the whole of it is in the thought of the shell
+ * and in the ordinary output of the worker. A run that ended without an answer says so
+ * in its row.
+ *
+ * @param {object|null|undefined} entry the entry of the dialog
+ * @param {{ ok: string, fail: string, skip: string, run: string, wait: string }} marks
+ * @returns {string}
+ * @ai.hint pure
+ */
+function dialogEntryText(entry, marks) {
+    if (!entry || typeof entry !== 'object') return '';
+    const text = String(entry.text ?? '').replace(/\s+/g, ' ').trim();
+    if (entry.role === 'user') return `› ${text}`;
+    const status = String(entry.status ?? 'completed');
+    if (status === 'failed') return `${marks.fail} ${text || 'failed'}`;
+    if (status === 'cancelled') return `${marks.skip} ${text || 'cancelled'}`;
+    return `${marks.ok} ${text}`;
+}
+
+/**
  * Build the status row shown directly above the operator input.
  *
  * The row is the compact view of the current work: its model, stage, role, effort,
  * mode, plan step and state. A pending question goes first, because the answer of the
  * operator is the most immediate action. When the row has to share its width — with
- * the bar of the progress, for example — the least telling fields give way first: the
- * model, the stage, the effort and the state stay on the screen.
+ * the bar of the progress, for example — the fields that say nothing give way first, and
+ * then the least telling ones: the model, the effort and the state stay on the screen.
  *
  * @param {object} state
  * @param {{ maxWidth?: number }} [options]
@@ -282,13 +310,17 @@ export function formatStatusRow(state, { maxWidth = Number.POSITIVE_INFINITY } =
     if (question) fields.unshift(`Question: ${text(question.question) || 'Input'}`);
     const limit = Math.max(0, Math.floor(Number(maxWidth) || 0));
     if (!Number.isFinite(limit)) return fields.join(' · ');
-    // The fields give way from the middle outwards: the mode and the step are the first
-    // to go, the state and the effort stay as long as they fit.
+    // The fields that say nothing give way first: a field that shows `—` is the least
+    // telling one. Then the fields give way from the middle outwards: the mode and the
+    // step are the first to go, the state and the effort stay as long as they fit.
     const order = ['Mode', 'Step', 'Role', 'Model', 'Stage', 'Effort'];
     const row = () => fields.join(' · ');
-    while (row().length > limit && order.some((key) => fields.some((field) => field.startsWith(`${key}: `)))) {
-        const drop = order.find((key) => fields.some((field) => field.startsWith(`${key}: `)));
-        fields.splice(fields.findIndex((field) => field.startsWith(`${drop}: `)), 1);
+    const named = (key) => fields.find((field) => field.startsWith(`${key}: `));
+    while (row().length > limit) {
+        const empty = order.find((key) => named(key)?.endsWith(': —'));
+        const next = empty ?? order.find((key) => named(key));
+        if (!next) break;
+        fields.splice(fields.findIndex((field) => field.startsWith(`${next}: `)), 1);
     }
     return row();
 }
@@ -331,8 +363,7 @@ export function createTuiLayout(state, {
     const bar = `${marks.barFull.repeat(filled)}${marks.barEmpty.repeat(Math.max(0, barWidth - filled))}`;
 
     const command = String(state?.command || 'run');
-    const header = truncate(`ai-webdev · ${command}`, cols);
-    push(header, 'title');
+    push(truncate(`${String(state?.name ?? '') || 'ai-webdev'} · ${command}`, cols), 'title');
     push(truncate(state?.task || 'Preparing the run…', cols), 'dim');
     push(marks.rule.repeat(cols), 'dim');
 
@@ -344,13 +375,19 @@ export function createTuiLayout(state, {
     const mainRows = Math.max(3, rows - headerRows - footerRows - subagentRows.length - 1);
     const leftWidth = Math.max(24, Math.min(44, Math.floor(cols * 0.38)));
     const rightWidth = cols - leftWidth - 3;
-    const stageRows = visibleStages(state, mainRows);
+    // The left pane belongs to the shell: the stages of a run, or the dialog of a shell
+    // that waits for the work of the operator — the agent of a terminal.
+    const useDialog = state?.pane === 'dialog';
+    const stageRows = useDialog ? [] : visibleStages(state, mainRows);
+    // The newest entries of the dialog fill the pane from its bottom.
+    const dialogAll = useDialog && Array.isArray(state?.dialog) ? state.dialog : [];
+    const dialog = dialogAll.slice(Math.max(0, dialogAll.length - mainRows));
     const logRows = state?.logs ?? [];
     const maxOffset = Math.max(0, logRows.length - mainRows);
     const offset = Math.min(Math.max(0, Number(logOffset) || 0), maxOffset);
     const firstLog = Math.max(0, logRows.length - mainRows - offset);
 
-    push(`${'Stages'.padEnd(leftWidth)} │ Live log`, 'title');
+    push(`${(useDialog ? 'Dialog' : 'Stages').padEnd(leftWidth)} │ Live log`, 'title');
     push(`${marks.rule.repeat(leftWidth)}─┼─${marks.rule.repeat(Math.max(0, rightWidth))}`, 'dim');
 
     for (let row = 0; row < mainRows; row += 1) {
@@ -358,10 +395,11 @@ export function createTuiLayout(state, {
         const stageText = stage
             ? `${stageMark(stage, marks)} ${stage.name} — ${stage.title ?? ''}`
             : '';
+        const leftText = useDialog ? dialogEntryText(dialog[row], marks) : stageText;
         const log = logRows[firstLog + row] ?? null;
         const logPrefix = log?.stream === 'stdout' ? '[out] ' : '[log] ';
         const logText = log ? `${logPrefix}${log.line}` : '';
-        const left = truncate(stageText, leftWidth).padEnd(leftWidth);
+        const left = truncate(leftText, leftWidth).padEnd(leftWidth);
         const right = truncate(logText, rightWidth).padEnd(rightWidth);
         push(`${left} │ ${right}`, 'normal');
     }
@@ -399,7 +437,7 @@ export function createTuiLayout(state, {
     push(truncate(`${progressText} · ${formatStatusRow(state, { maxWidth: statusWidth })}`, cols), question ? 'warn' : 'dim');
     push(marks.rule.repeat(cols), 'dim');
     const inputRow = lines.length;
-    push(truncate('text: steer · /skip [name] · Shift+↑/↓: thought · /help · /quit · Ctrl+C: stop', cols), 'dim');
+    push(truncate(String(state?.hints ?? '') || 'text: steer · /skip [name] · Shift+↑/↓: thought · /help · /quit · Ctrl+C: stop', cols), 'dim');
     push(truncate(`› ${input}`, cols), 'normal');
     return { lines, inputRow, statusRow, progressRow, thoughtMaxOffset };
 }

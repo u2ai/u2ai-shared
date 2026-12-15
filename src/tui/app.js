@@ -24,10 +24,17 @@ import { createWorkerClient } from './worker-client.js';
  *
  * @param {{ term: object, args?: string[], command?: string, task?: string,
  *   cwd?: string, env?: object, ascii?: boolean, stages?: Array<{ name: string, title: string }>,
- *   worker?: string }} options
+ *   worker?: string, name?: string, hints?: string, pane?: string, help?: string,
+ *   steerNotice?: string }} options
  *   `stages` — the stages of the run this shell watches. The stages belong to the package,
  *   so the package says which ones they are.
  *   `worker` — the entry of the worker of the package.
+ *   `name` — the name of the package in the header of the dashboard.
+ *   `hints` — the row above the operator line: what the package answers at that line.
+ *   `pane` — what the left pane shows: `stages` (the default) or `dialog`.
+ *   `help` — the words of `/help`. Empty means the words of the shell.
+ *   `steerNotice` — what the shell says when the operator sends a line while the worker
+ *   is busy. Empty means the words of the shell.
  * @returns {{ run: () => Promise<object>, stop: () => void }}
  * @exports
  * @ai.hint io
@@ -42,8 +49,13 @@ export function createTuiApp({
     ascii = false,
     stages = [],
     worker = undefined,
+    name = '',
+    hints = '',
+    pane = '',
+    help = '',
+    steerNotice = '',
 } = {}) {
-    let state = createTuiState({ command, task, stages });
+    let state = createTuiState({ command, task, stages, name, hints, pane });
     let input = '';
     let logOffset = 0;
     // The scroll of the thought: how many rows the window of the stream is moved back
@@ -224,7 +236,11 @@ export function createTuiApp({
             return;
         }
         if (text === '/help') {
-            state = { ...state, notice: 'Text steers the next role turn · /skip [name] skips a stage or step · Shift+↑/↓ scrolls the thought · /quit stops safely' };
+            state = {
+                ...state,
+                notice: help
+                    || 'Text steers the next role turn · /skip [name] skips a stage or step · Shift+↑/↓ scrolls the thought · /quit stops safely',
+            };
             requestRender();
             return;
         }
@@ -236,13 +252,17 @@ export function createTuiApp({
             return;
         }
         if (text === '/quit') {
-            client?.command('abort');
+            // The quit of the shell and the interrupt of the operator are the same
+            // command for the worker — and the worker is told which of them it was: a
+            // session that outlives one run stops the run on the interrupt and leaves
+            // on the quit.
+            client?.command('abort', null, { reason: 'quit' });
             state = { ...state, notice: 'Stopping after the current safe operation…' };
             requestRender();
             return;
         }
         client?.steer(text);
-        state = { ...state, notice: 'Steering sent to the next role turn' };
+        state = { ...state, notice: steerNotice || 'Steering sent to the next role turn' };
         requestRender();
     }
 

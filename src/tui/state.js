@@ -12,9 +12,16 @@
  *   run, and the operator has to see it — how many there are, which role each of them
  *   inherited and what it is doing right now.
  *
+ *   The dialog is part of the state as well. A shell that waits for the work of the
+ *   operator — the agent of a terminal, which does nothing until the first task is
+ *   typed — has no stages to show. It shows the dialog instead: the prompts of the
+ *   operator and the answers of the agent, the newest at the bottom. The worker reports
+ *   the dialog with the events `session.prompt`, `session.answer`, `session.reset` and
+ *   `session.note`; a shell that does not know them ignores them.
+ *
  * @depends none
  * @usedBy tui/app, tui/render
- * @exports LOG_LIMIT, STREAM_LIMIT, SUBAGENT_LIMIT, createTuiState, reduceTuiState,
+ * @exports LOG_LIMIT, STREAM_LIMIT, SUBAGENT_LIMIT, DIALOG_LIMIT, createTuiState, reduceTuiState,
  *          subagentLines
  * @ai.tags tui, state, reducer
  */
@@ -30,6 +37,9 @@ export const STREAM_LIMIT = 4000;
 /** How many sub-agents the shell shows at once. */
 export const SUBAGENT_LIMIT = 4;
 
+/** How many entries of the dialog the shell keeps: a prompt and an answer are two. */
+export const DIALOG_LIMIT = 200;
+
 /**
  * The initial state of the shell.
  *
@@ -38,13 +48,18 @@ export const SUBAGENT_LIMIT = 4;
  * list comes in as an argument, and an empty list means a shell with no stages of its own —
  * it still shows the log, the thoughts and the sub-agents.
  *
- * @param {{ command?: string, task?: string, stages?: Array<{ name: string, title: string }> }} [options]
+ * @param {{ command?: string, task?: string, stages?: Array<{ name: string, title: string }>,
+ *   name?: string, hints?: string, pane?: string }} [options]
  *   `stages` — the stages of the run this shell watches.
+ *   `name` — the name of the package in the header of the dashboard. Empty means the
+ *   name the shell was born with.
+ *   `hints` — the row above the operator line. Empty means the hints of the shell.
+ *   `pane` — what the left pane shows: `stages` (the default) or `dialog`.
  * @returns {object}
  * @exports
  * @ai.hint pure
  */
-export function createTuiState({ command = '', task = '', stages = [] } = {}) {
+export function createTuiState({ command = '', task = '', stages = [], name = '', hints = '', pane = '' } = {}) {
     const list = Array.isArray(stages) ? stages : [];
     const known = {};
     for (const stage of list) {
@@ -57,6 +72,9 @@ export function createTuiState({ command = '', task = '', stages = [] } = {}) {
     return {
         command: String(command ?? ''),
         task: String(task ?? ''),
+        name: String(name ?? ''),
+        hints: String(hints ?? ''),
+        pane: pane === 'dialog' ? 'dialog' : 'stages',
         status: 'starting',
         exitCode: null,
         pid: null,
@@ -69,6 +87,9 @@ export function createTuiState({ command = '', task = '', stages = [] } = {}) {
         // shows them, so a run that is busy in three places does not look like a run that
         // stands still.
         subagents: [],
+        // The dialog of the operator and the agent: the prompts and the answers, the
+        // newest at the end. A run with stages leaves it empty.
+        dialog: [],
         question: null,
         location: null,
         statusText: '',
@@ -146,6 +167,18 @@ export function stageProgress(state) {
         if (status && status !== 'pending' && status !== 'running') done += 1;
     }
     return { done, total: observed.length };
+}
+
+/**
+ * Add one entry to the dialog of the shell.
+ * @param {object[]} dialog
+ * @param {object} entry
+ * @returns {object[]}
+ * @ai.hint pure
+ */
+function appendDialog(dialog, entry) {
+    const next = [...(Array.isArray(dialog) ? dialog : []), entry];
+    return next.length > DIALOG_LIMIT ? next.slice(next.length - DIALOG_LIMIT) : next;
 }
 
 /**
@@ -350,6 +383,33 @@ function reduceEvent(state, event) {
     if (type === 'request.retry' || type === 'request.error' || type === 'stream.error') {
         const text = String(event.error ?? event.message ?? 'request failed');
         return { ...state, notice: text };
+    }
+    if (type === 'session.prompt') {
+        // The operator gave a task to the agent: the dialog grows with the prompt, and the
+        // question of the waiting session is over — the operator line is the line of the
+        // run now.
+        const text = String(event.text ?? '').trim();
+        return text ? { ...state, dialog: appendDialog(state.dialog, { role: 'user', text }), question: null } : state;
+    }
+    if (type === 'session.answer') {
+        // The agent answered, or the run ended without an answer: the dialog says which.
+        const status = String(event.status ?? 'completed');
+        return {
+            ...state,
+            dialog: appendDialog(state.dialog, {
+                role: 'assistant',
+                text: String(event.text ?? ''),
+                status,
+            }),
+        };
+    }
+    if (type === 'session.reset') {
+        // A new dialog: the prompts and the answers are forgotten, and the stream too.
+        return { ...state, dialog: [], question: null, stream: { kind: '', text: '', fresh: true } };
+    }
+    if (type === 'session.note') {
+        const text = String(event.message ?? '');
+        return text ? { ...state, notice: text } : state;
     }
     return state;
 }

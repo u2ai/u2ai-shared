@@ -135,10 +135,11 @@ export function createWorkerClient({
          * Send a control command to the worker.
          * @param {string} name
          * @param {string|null} [target]
+         * @param {object} [extra] the other fields of the command
          * @returns {boolean}
          */
-        command(name, target = null) {
-            return this.send(WORKER_FRAME.command, { name: String(name ?? ''), target });
+        command(name, target = null, extra = {}) {
+            return this.send(WORKER_FRAME.command, { name: String(name ?? ''), target, ...extra });
         },
 
         /**
