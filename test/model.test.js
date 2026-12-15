@@ -42,10 +42,30 @@ test('the table names every model of the house', () => {
         'google/gemini-4-hydrogen',
         'moonshotai/kimi-k3.1-pro',
         'deepseek/deepseek-v4.1-flash',
+        'deepseek/deepseek-v4.1-flash-1214',
         'openai/gpt-image-2.6-sunburst',
     ]) {
         assert.ok(MODEL_PROFILES[name], `the table names ${name}`);
     }
+});
+
+test('the DeepSeek of the 14th of December is a card of its own, the card of the agent', () => {
+    const flash = getModelProfile('deepseek/deepseek-v4.1-flash-1214');
+    // 1M tokens of context is four megabytes of text, and the answer stops at 393K.
+    assert.equal(flash.window, 4_194_304, '1M tokens of context');
+    assert.equal(maxOutputFor('deepseek/deepseek-v4.1-flash-1214'), 393_000);
+    assert.equal(maxOutputFor('deepseek/deepseek-v4.1-flash-1214', null, 10_000_000), 393_000,
+        'the request may not raise the cap of the model');
+    // The reasoning goes off without a refusal, so `none` stays on the ladder — the
+    // completion asks for it. The card names no level above `high`.
+    assert.equal(snapEffort('none', flash), 'none');
+    assert.equal(snapEffort('low', flash), 'low');
+    assert.equal(snapEffort('high', flash), 'high');
+    assert.equal(snapEffort('xhigh', flash), 'high');
+    // The completion model is the other card: the date in the name is the difference.
+    const completion = getModelProfile('deepseek/deepseek-v4.1-flash');
+    assert.notDeepEqual(flash, completion);
+    assert.equal(completion.maxOutput, 65_536);
 });
 
 test('the profiles of the models carry every field', () => {

@@ -27,6 +27,10 @@
  *     off without a refusal, so `none` stays on its ladder.
  *   - **DeepSeek V4.1 Flash** — the completion model of the house: a window of a million
  *     tokens and no ceiling of the effort that the card names.
+ *   - **DeepSeek V4.1 Flash 1214** — the snapshot of the 14th of December 2026, a model of
+ *     the **agent**: 1M tokens of context and 393K of output. It takes the reasoning off
+ *     without a refusal (checked live on the gateway), so `none` stays on its ladder — and
+ *     the completion, which asks for `none`, may answer on it.
  *   - **GLM-5.4, Qwen 4 Max, Qwen 4 35B-A3B** — the house holds **no card of the vendor**
  *     for them, so their profile is the modest one: a window the model surely has, an
  *     answer it surely gives, and the ladder of the effort every gateway takes. A request
@@ -104,6 +108,13 @@ export const MODEL_PROFILES = Object.freeze({
     // The completion model of the house: a window of a million tokens and no ceiling of
     // the effort that the card names.
     'deepseek/deepseek-v4.1-flash': { window: 1024 * 1024, maxOutput: 64 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    // **The DeepSeek of the 14th of December 2026 is a model of the agent** — the card names
+    // the coding agents and the parallel calls of the tools. It is another card than the one
+    // above: the two names differ by the date, and the table keeps them apart. **It takes the
+    // reasoning off without a refusal:** `none` asked is `none` answered — a line of code for
+    // five tokens and not a thought (the gateway, the 16th of December 2026) — so the
+    // completion may name it too.
+    'deepseek/deepseek-v4.1-flash-1214': { window: 1024 * 1024 * 4, maxOutput: 393_000, ceiling: 'high', efforts: ['none', 'low', 'medium', 'high'], schemaChannel: 'auto' },
     // **The models whose card the house does not hold.** The window and the answer are the
     // modest ones — the house would rather get an answer than a refusal — and the ladder of
     // the effort is the one every gateway takes. The `models` section of the config raises
