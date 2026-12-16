@@ -516,6 +516,7 @@ export async function createClient({
         truncation = null, verbosity = null, stream = false, signal: callSignal = null,
         onEvent: callEvent = null, previousResponseId = null, sessionId = null,
         structuredOutputs = null, promptCacheKey = null, toolChoice = null, parallelToolCalls = null,
+        includeReasoning = null,
     } = {}) {
         const wantedModel = resolveModelRef(model ?? config?.model ?? null, config);
         // **The session of the provider.** The caller names it, or the config does: the
@@ -526,14 +527,21 @@ export async function createClient({
         // **The switch of the strict schema** is the caller's, or the config's: it is not a
         // field of every host, so nobody turns it on by default.
         const wantedStructured = structuredOutputs ?? config?.structuredOutputs ?? null;
+        // **The reasoning text of the answer**: RouterAI names it `include_reasoning`. The
+        // switch of the caller wins, then the configuration.
+        const wantedReasoning = includeReasoning ?? config?.includeReasoning ?? config?.reasoning?.include ?? null;
+        // **The choice of the tools** and the parallel calls: the caller's, then the config's.
+        const wantedToolChoice = toolChoice ?? config?.toolChoice ?? null;
+        const wantedParallel = parallelToolCalls ?? config?.parallelToolCalls ?? null;
         // **The key of the cache of the prompt** is the caller's, or the config's: the cache
         // itself belongs to the host, and the key only steers it.
         const wantedCacheKey = promptCacheKey ?? config?.promptCacheKey ?? null;
         const body = buildResponsesBody({
             model: wantedModel, instructions, input, parts, tools, schema, schemaName, schemaChannel, strict,
-            effort, summary, mode, maxOutputTokens, temperature, store, truncation, verbosity, stream,
-            previousResponseId, sessionId: session, structuredOutputs: wantedStructured,
-            promptCacheKey: wantedCacheKey, toolChoice, parallelToolCalls,
+            effort, summary, mode, includeReasoning: wantedReasoning, maxOutputTokens, temperature, store,
+            truncation, verbosity, stream, previousResponseId, sessionId: session,
+            structuredOutputs: wantedStructured, promptCacheKey: wantedCacheKey, toolChoice: wantedToolChoice,
+            parallelToolCalls: wantedParallel,
         });
 
         try {

@@ -20,7 +20,7 @@ const REJECTABLE = Object.freeze([
     'stream_options', 'reasoning_effort', 'max_completion_tokens', 'response_format',
     'parallel_tool_calls', 'service_tier', 'tool_choice', 'temperature', 'top_p',
     // The fields of a gateway: RouterAI names them on the chat route too.
-    'session_id', 'structured_outputs',
+    'session_id', 'structured_outputs', 'include_reasoning',
     // The key of the cache of the prompt: a field of the OpenAI API, not of every host.
     'prompt_cache_key',
 ]);
@@ -37,10 +37,11 @@ const REJECTABLE = Object.freeze([
  * @exports
  */
 export const RESPONSES_REJECTABLE = Object.freeze([
-    'reasoning', 'text', 'truncation', 'store', 'verbosity', 'service_tier',
+    'reasoning', 'text', 'truncation', 'store', 'verbosity', 'service_tier', 'tool_choice',
+    'parallel_tool_calls',
     // The fields of a gateway: RouterAI names them, and a host that does not know them
     // refuses them by name — then the field goes away and the call is repeated once.
-    'session_id', 'structured_outputs', 'previous_response_id',
+    'session_id', 'structured_outputs', 'include_reasoning', 'previous_response_id',
     // The key of the cache of the prompt: a field of the OpenAI API, not of every host.
     'prompt_cache_key',
 ]);
@@ -362,7 +363,10 @@ export function toChatBody(body = {}, { includeUsage = true, withReasoning = tru
     // `structured_outputs` is its switch of the strict schema, and it sits next to the
     // schema on the chat route as well.
     if (textOf(body.session_id)) chatBody.session_id = body.session_id;
-    if (body.structured_outputs === true && format) chatBody.structured_outputs = true;
+    if (body.structured_outputs === true) chatBody.structured_outputs = true;
+    // The reasoning text of the answer: RouterAI names it `include_reasoning` on the chat
+    // route too, and the answer comes in `message.reasoning` / `delta.reasoning`.
+    if (body.include_reasoning === true) chatBody.include_reasoning = true;
     // The key of the cache of the prompt is spelled the same way on the chat route.
     if (textOf(body.prompt_cache_key)) chatBody.prompt_cache_key = body.prompt_cache_key;
     return chatBody;
@@ -432,7 +436,9 @@ export function fromChatCompletion(data, { model = null } = {}) {
             name: textOf(call.function?.name), arguments: textOf(call.function?.arguments) || '{}',
         });
     }
-    const reasoning = textOf(message.reasoning_content);
+    // RouterAI names the reasoning of a chat message `reasoning`; the OpenAI-compatible
+    // providers name it `reasoning_content`. Both are the thinking of the model.
+    const reasoning = textOf(message.reasoning_content) || textOf(message.reasoning);
     if (reasoning) {
         output.push({ id: `rs_${source.id ?? 'chat'}`, type: 'reasoning', summary: [{ type: 'summary_text', text: reasoning }] });
     }
@@ -637,9 +643,10 @@ export function createChatStreamReducer({ emit = () => {}, model = null, ApiErro
             notify({ type: 'response.created', responseId: id, status: 'in_progress', model: answerModel });
         }
         const delta = isRecord(choice?.delta) ? choice.delta : {};
-        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-            reasoning += delta.reasoning_content;
-            notify({ type: 'reasoning.delta', text: delta.reasoning_content, itemId: `rs_${id ?? 'chat'}` });
+        const reasoningPiece = textOf(delta.reasoning_content) || textOf(delta.reasoning);
+        if (reasoningPiece) {
+            reasoning += reasoningPiece;
+            notify({ type: 'reasoning.delta', text: reasoningPiece, itemId: `rs_${id ?? 'chat'}` });
         }
         if (typeof delta.refusal === 'string' && delta.refusal) {
             refusal += delta.refusal;

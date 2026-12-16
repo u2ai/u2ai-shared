@@ -104,6 +104,10 @@ export function functionTool(name, description, parameters) {
  * @param {string|null} [params.effort] reasoning effort
  * @param {string|null} [params.summary] reasoning summary mode
  * @param {string|null} [params.mode] gateway reasoning mode
+ * @param {boolean|null} [params.includeReasoning] the gateway switch of the reasoning text
+ *   of the answer: RouterAI and OpenRouter name it `include_reasoning`. It is not a field
+ *   of every host, so it travels only when the caller asks for it; a host that refuses it
+ *   by name loses the field and the call is repeated once.
  * @param {number|null} [params.maxOutputTokens]
  * @param {number|null} [params.temperature]
  * @param {boolean} [params.store] send `store: true`
@@ -139,6 +143,7 @@ export function buildResponsesBody({
     effort = null,
     summary = null,
     mode = null,
+    includeReasoning = null,
     maxOutputTokens = null,
     temperature = null,
     store = false,
@@ -243,7 +248,7 @@ export function buildResponsesBody({
         });
     }
     if (toolList.length) body.tools = toolList;
-    if (toolChoice) body.tool_choice = toolChoice;
+    if (toolChoice && toolList.length) body.tool_choice = toolChoice;
     if (parallelToolCalls === true) body.parallel_tool_calls = true;
 
     if (hasSchema && (channel === 'format' || channel === 'both')) {
@@ -276,6 +281,11 @@ export function buildResponsesBody({
     if (summary) reasoning.summary = summary;
     if (mode && mode !== 'off') reasoning.mode = mode;
     if (Object.keys(reasoning).length) body.reasoning = reasoning;
+    // **The reasoning text of the answer.** RouterAI names the switch `include_reasoning`:
+    // with it the answer carries the chain of thought of the model where the provider
+    // gives it. It is a gateway field, not a field of the OpenAI specification, so it is
+    // sent only when the caller asks for it and a strict host may drop it by name.
+    if (includeReasoning === true) body.include_reasoning = true;
 
     if (Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0) body.max_output_tokens = maxOutputTokens;
     if (typeof temperature === 'number') body.temperature = temperature;
@@ -292,7 +302,7 @@ export function buildResponsesBody({
     //
     // The host that does not know the field refuses it by name, and the client drops it and
     // asks again — so this costs nothing where it is not wanted.
-    if (structuredOutputs === true && (isRecord(body.text?.format) || toolList.length)) {
+    if (structuredOutputs === true) {
         body.structured_outputs = true;
     }
     // **The key of the cache of the prompt.** The cache itself is the host's: RouterAI

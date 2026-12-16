@@ -27,7 +27,7 @@ import {
 } from '../src/openai/responses.js';
 import { fallbackChain, fallbackModels, fallbackWorthy, modelRefusal } from '../src/openai/fallback.js';
 import { createClient, requestTimeoutMs, resolveBackends, streamUnsupported } from '../src/openai/client.js';
-import { toChatBody } from '../src/openai/chat.js';
+import { toChatBody, fromChatCompletion, createChatStreamReducer } from '../src/openai/chat.js';
 import { buildDecisionBody, parseDecisionAnswer } from '../src/openai/decision.js';
 
 const SCHEMA = {
@@ -139,11 +139,12 @@ test('the session of the provider travels when the caller names it', () => {
     assert.equal(buildResponsesBody({ model: 'm', input: 'x', sessionId: '  ' }).session_id, undefined);
 });
 
-test('the switch of the strict schema travels only next to a schema', () => {
+test('the switch of the strict schema is sent even without a schema', () => {
     const withSchema = buildResponsesBody({ model: 'm', input: 'x', schema: SCHEMA, structuredOutputs: true });
     assert.equal(withSchema.structured_outputs, true);
-    // A switch of a strict answer without a schema says nothing.
-    assert.equal(buildResponsesBody({ model: 'm', input: 'x', structuredOutputs: true }).structured_outputs, undefined);
+    // The gateway names the switch among the parameters of the model: the mode is on
+    // whenever the caller asks for it — with a schema or without one.
+    assert.equal(buildResponsesBody({ model: 'm', input: 'x', structuredOutputs: true }).structured_outputs, true);
     // And nobody asked for it — it is not in the body.
     assert.equal(buildResponsesBody({ model: 'm', input: 'x', schema: SCHEMA }).structured_outputs, undefined);
 });
@@ -158,6 +159,44 @@ test('the fields of the gateway travel on the chat route too', () => {
     assert.equal(chat.response_format.type, 'json_schema');
     // Nothing was asked for — nothing is sent.
     assert.equal(toChatBody(buildResponsesBody({ model: 'm', input: 'x' })).session_id, undefined);
+});
+
+test('the reasoning text switch travels only when it is asked for', () => {
+    assert.equal(buildResponsesBody({ model: 'm', input: 'x' }).include_reasoning, undefined);
+    const body = buildResponsesBody({ model: 'm', input: 'x', includeReasoning: true });
+    assert.equal(body.include_reasoning, true);
+    const chat = toChatBody({ ...body, include_reasoning: true });
+    assert.equal(chat.include_reasoning, true);
+});
+
+test('the tool choice is sent only when the tools are in the body', () => {
+    assert.equal(buildResponsesBody({ model: 'm', input: 'x', toolChoice: 'auto' }).tool_choice, undefined);
+    const body = buildResponsesBody({
+        model: 'm', input: 'x', toolChoice: 'auto',
+        tools: [{ type: 'function', name: 'read', parameters: { type: 'object' } }],
+    });
+    assert.equal(body.tool_choice, 'auto');
+});
+
+test('the switch of the strict schema travels on its own', () => {
+    const body = buildResponsesBody({ model: 'm', input: 'x', structuredOutputs: true });
+    assert.equal(body.structured_outputs, true);
+});
+
+test('a chat answer with reasoning is read as reasoning', () => {
+    const answer = fromChatCompletion({
+        id: 'chat_1', model: 'm',
+        choices: [{ message: { content: '42', reasoning: 'because' }, finish_reason: 'stop' }],
+    });
+    const item = answer.output.find((part) => part.type === 'reasoning');
+    assert.ok(item, 'the reasoning item is there');
+    assert.equal(item.summary[0].text, 'because');
+    const events = [];
+    const reducer = createChatStreamReducer({ emit: (event) => events.push(event), model: 'm' });
+    reducer.handle({ choices: [{ delta: { reasoning: 'because' }, index: 0 }] });
+    reducer.handle({ choices: [{ delta: { content: '42' }, finish_reason: 'stop', index: 0 }] });
+    assert.equal(events.find((event) => event.type === 'reasoning.delta').text, 'because');
+    assert.equal(events.find((event) => event.type === 'reasoning.done').text, 'because');
 });
 
 test('the key of the cache of the prompt travels only when it is asked for', () => {
