@@ -114,13 +114,13 @@ export const MODEL_PROFILES = Object.freeze({
     // reasoning off without a refusal:** `none` asked is `none` answered — a line of code for
     // five tokens and not a thought (the gateway, the 16th of December 2026) — so the
     // completion may name it too.
-    'deepseek/deepseek-v4.1-flash-1214': { window: 1024 * 1024 * 4, maxOutput: 393_000, ceiling: 'high', efforts: ['none', 'low', 'medium', 'high'], schemaChannel: 'auto' },
+    'deepseek/deepseek-v4.1-flash-1214': { window: 1024 * 1024 * 4, maxOutput: 393_000, ceiling: 'xhigh', efforts: ['none', 'low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
     // **The models whose card the house does not hold.** The window and the answer are the
     // modest ones — the house would rather get an answer than a refusal — and the ladder of
     // the effort is the one every gateway takes. The `models` section of the config raises
     // any of these numbers when the card of the vendor says more.
-    'z-ai/glm-5.4': { window: 256 * 1024, maxOutput: 32 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
-    'glm-5.4': { window: 256 * 1024, maxOutput: 32 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    'z-ai/glm-5.4': { window: 256 * 1024, maxOutput: 32 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
+    'glm-5.4': { window: 256 * 1024, maxOutput: 32 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
     'qwen/qwen4-max': { window: 512 * 1024, maxOutput: 32 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
     'qwen4-max': { window: 512 * 1024, maxOutput: 32 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
     // The small one of the family: a window of a quarter of a megabyte and a shorter answer.
@@ -149,8 +149,8 @@ export const MODEL_PROFILES = Object.freeze({
 export const DEFAULT_PROFILE = Object.freeze({
     window: 128 * 1024,
     maxOutput: 16_384,
-    ceiling: 'high',
-    efforts: ['low', 'medium', 'high'],
+    ceiling: 'xhigh',
+    efforts: ['low', 'medium', 'high', 'xhigh'],
     schemaChannel: 'auto',
 });
 

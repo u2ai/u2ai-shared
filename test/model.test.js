@@ -61,7 +61,7 @@ test('the DeepSeek of the 14th of December is a card of its own, the card of the
     assert.equal(snapEffort('none', flash), 'none');
     assert.equal(snapEffort('low', flash), 'low');
     assert.equal(snapEffort('high', flash), 'high');
-    assert.equal(snapEffort('xhigh', flash), 'high');
+    assert.equal(snapEffort('xhigh', flash), 'xhigh');
     // The completion model is the other card: the date in the name is the difference.
     const completion = getModelProfile('deepseek/deepseek-v4.1-flash');
     assert.notDeepEqual(flash, completion);
