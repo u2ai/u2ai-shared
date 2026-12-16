@@ -302,6 +302,46 @@ export async function runAcpTurn({
         }
         // The life of a sub-agent: the house delegates, and the protocol shows the child
         // as a session of its own.
+        if (kind === 'write.ready') {
+            // The write gate of the run: the model says it is ready to write. The panel
+            // gets its own message for the card of the write.
+            notify({
+                sessionUpdate: 'agent_message_chunk',
+                messageId,
+                content: acpText(`Write-ready: ${event.purpose ? `«${String(event.purpose)}»` : 'the writing tools are open'}${event.maxOutputTokens ? ` (budget ${Number(event.maxOutputTokens)} tokens)` : ''}.`),
+            });
+            return;
+        }
+        if (kind === 'back.request' || kind === 'back.result') {
+            // The back request goes to the client as the update of the gate call — the
+            // same call id, so the editor shows the request and its result in one card.
+            const toolCallId = String(event.callId ?? event.id ?? '');
+            if (!toolCallId) return;
+            if (!toolCalls.has(toolCallId)) {
+                toolCalls.set(toolCallId, toolCallId);
+                notify({
+                    sessionUpdate: 'tool_call',
+                    toolCallId,
+                    name: 'write_ready',
+                    title: 'write_ready',
+                    kind: 'edit',
+                    status: 'pending',
+                    rawInput: event.path ? { path: String(event.path), mode: String(event.mode ?? 'whole') } : {},
+                });
+            }
+            const text = kind === 'back.request'
+                ? `Back request: ${String(event.path ?? '')} (${String(event.mode ?? 'whole')}${event.maxOutputTokens ? `, up to ${Number(event.maxOutputTokens)} tokens` : ''}) — ${String(event.prompt ?? '')}`
+                : (event.ok
+                    ? `Write-ready. The file ${String(event.path ?? '')} is written (${Number(event.bytes) || 0} bytes).`
+                    : `Write-ready, but the file was not written: ${String(event.error ?? 'the request failed')}`);
+            notify({
+                sessionUpdate: 'tool_call_update',
+                toolCallId,
+                status: kind === 'back.result' ? (event.ok === false ? 'failed' : 'completed') : 'in_progress',
+                content: [acpToolCallContent(text)],
+            });
+            return;
+        }
         if (kind === 'subagent.start') {
             if (!subagents) return;
             // The id of the child: роль, имя и время — так ребёнка узнают и его события,
