@@ -33,7 +33,7 @@
  */
 
 import path from 'node:path';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 
 /** The directory of the house in a project. */
 export const HOUSE_DIR = '.ai';
@@ -309,6 +309,16 @@ export async function writeFileAtomic(file, data) {
     await mkdir(path.dirname(target), { recursive: true });
     const temporary = `${target}.tmp-${process.pid}-${Date.now().toString(36)}`;
     try {
+        // **A folder is never replaced.** The rename of a file over a folder is refused by
+        // every disk the house knows — but not by every driver: a RAM disk of the house
+        // takes the rename silently and puts the file **inside** the folder, or replaces
+        // the folder with the file. A manifest, a map or a sheet written over a folder of
+        // the same name is a loss of data that nobody sees. So the target is looked at
+        // first, and a folder is refused before anything is renamed.
+        const existing = await lstat(target).catch(() => null);
+        if (existing && !existing.isFile()) {
+            throw new Error(`The target of the write is not a file: ${target}`);
+        }
         await writeFile(temporary, data);
         await rename(temporary, target);
     } catch (error) {
