@@ -135,6 +135,7 @@
     "./tui-worker-client": "./src/tui/worker-client.js",
     "./utils-child-log": "./src/utils/child-log.js",
     "./utils-optional": "./src/utils/optional.js",
+    "./utils-smartcrop": "./src/utils/smartcrop.js",
     "./vision": "./src/media/vision.js",
     "./worker": "./src/memory/worker.js"
   },

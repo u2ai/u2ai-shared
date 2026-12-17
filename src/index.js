@@ -77,6 +77,7 @@ export * from './media/code-media.js';
 export * from './media/tools.js';
 export * from './utils/child-log.js';
 export * from './utils/optional.js';
+export * from './utils/smartcrop.js';
 export * from './model/profiles.js';
 export * from './model/refs.js';
 
