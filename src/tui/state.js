@@ -258,6 +258,14 @@ function reduceEvent(state, event) {
     if (type === 'plan') {
         return { ...state, plan: event.payload ?? event.plan ?? null };
     }
+    if (type === 'plan.updated') {
+        // The plan and the progress of the run: the newest snapshot replaces the plan.
+        return { ...state, plan: event.plan ?? event.payload ?? null };
+    }
+    if (type === 'plan.updated') {
+        // The plan and the progress of the run: the newest snapshot replaces the plan.
+        return { ...state, plan: event.plan ?? event.payload ?? null };
+    }
     if (type === 'progress') {
         const payload = event.payload ?? event.progress ?? null;
         // The progress of the run on the disk is the truth of the run: a resume carries
@@ -387,9 +395,9 @@ function reduceEvent(state, event) {
     if (type === 'session.prompt') {
         // The operator gave a task to the agent: the dialog grows with the prompt, and the
         // question of the waiting session is over — the operator line is the line of the
-        // run now.
+        // run now. The plan of the previous run is over too.
         const text = String(event.text ?? '').trim();
-        return text ? { ...state, dialog: appendDialog(state.dialog, { role: 'user', text }), question: null } : state;
+        return text ? { ...state, dialog: appendDialog(state.dialog, { role: 'user', text }), question: null, plan: null, stream: { kind: '', text: '', fresh: true } } : state;
     }
     if (type === 'session.answer') {
         // The agent answered, or the run ended without an answer: the dialog says which.
@@ -405,7 +413,7 @@ function reduceEvent(state, event) {
     }
     if (type === 'session.reset') {
         // A new dialog: the prompts and the answers are forgotten, and the stream too.
-        return { ...state, dialog: [], question: null, stream: { kind: '', text: '', fresh: true } };
+        return { ...state, dialog: [], question: null, plan: null, stream: { kind: '', text: '', fresh: true } };
     }
     if (type === 'session.note') {
         const text = String(event.message ?? '');

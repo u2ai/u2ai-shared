@@ -368,6 +368,30 @@ export function createTuiLayout(state, {
     push(marks.rule.repeat(cols), 'dim');
 
     const footerRows = 11;
+    // The plan and the progress of the agent run: a compact list of the steps with their
+    // marks, between the header and the panes. The steps are the truth of the run: the
+    // current step is highlighted, finished ones are dim.
+    const plan = state?.plan && Array.isArray(state.plan.steps) && state.plan.steps.length ? state.plan : null;
+    const planRows = plan ? Math.min(plan.steps.length, Math.max(3, Math.floor(rows * 0.25))) : 0;
+    if (plan) {
+        const doneSteps = plan.steps.filter((step) => step.status === 'done').length;
+        const badSteps = plan.steps.filter((step) => step.status === 'failed' || step.status === 'skipped').length;
+        const order = plan.order === 'graph' ? 'по зависимостям' : 'последовательно';
+        push(truncate(`Plan (${order}): ${doneSteps + badSteps}/${plan.steps.length}${plan.explanation ? ` · ${plan.explanation}` : ''}`, cols), 'title');
+        // The active step and the nearest ones around it fill the rows.
+        const activeIndex = plan.steps.findIndex((step) => step.id === plan.activeId || step.status === 'in_progress');
+        const start = Math.max(0, Math.min(plan.steps.length - planRows, (activeIndex < 0 ? 0 : activeIndex) - Math.floor(planRows / 2)));
+        for (const step of plan.steps.slice(start, start + planRows)) {
+            const mark = step.status === 'done' ? marks.ok
+                : step.status === 'failed' ? marks.fail
+                    : step.status === 'skipped' ? marks.skip
+                        : (step.id === plan.activeId || step.status === 'in_progress') ? marks.run : ' ';
+            const turns = Number.isInteger(step.turns) && step.turns > 0 && plan.turnLimit ? ` (${step.turns}/${plan.turnLimit})` : '';
+            const active = step.id === plan.activeId || step.status === 'in_progress';
+            push(truncate(`  ${mark} ${step.id}: ${step.title}${turns}${step.note ? ` — ${step.note}` : ''}`, cols), active ? 'normal' : 'dim');
+        }
+        push(marks.rule.repeat(cols), 'dim');
+    }
     const headerRows = lines.length;
     // The sub-agents take their own rows in the footer: a run that works in three threads
     // at once must show it, and the status row stays a status row.

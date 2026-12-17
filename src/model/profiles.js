@@ -78,8 +78,14 @@ const GPT_MAX_OUTPUT = 128 * 1000;
  * schema goes as the format of the text, `auto` means the model calls its tools and
  * submits the answer with the call of the schema.
  *
+ * `preferChat` routes the call through `/chat/completions` before `/responses`: the
+ * DeepSeek models of the gateway answer the chat route with their chain of thought
+ * (`include_reasoning`), while the responses route bills the reasoning tokens and does
+ * not return them. Both routes carry the same tools, `tool_choice`, `structured_outputs`
+ * and reasoning switches.
+ *
  * @type {Readonly<Record<string, { window: number, maxOutput: number, ceiling: string|null,
- *   efforts: ReadonlyArray<string>, schemaChannel: string }>>}
+ *   efforts: ReadonlyArray<string>, schemaChannel: string, preferChat?: boolean }>>}
  * @exports
  */
 export const MODEL_PROFILES = Object.freeze({
@@ -107,14 +113,16 @@ export const MODEL_PROFILES = Object.freeze({
     'moonshotai/kimi-k3.1-pro': { window: 1024 * 1024 * 4, maxOutput: 944_000, ceiling: 'high', efforts: ['none', 'low', 'medium', 'high'], schemaChannel: 'auto' },
     // The completion model of the house: a window of a million tokens and no ceiling of
     // the effort that the card names.
-    'deepseek/deepseek-v4.1-flash': { window: 1024 * 1024, maxOutput: 64 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
+    'deepseek/deepseek-v4.1-flash': { window: 1024 * 1024, maxOutput: 64 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto', preferChat: true },
     // **The DeepSeek of the 14th of December 2026 is a model of the agent** — the card names
     // the coding agents and the parallel calls of the tools. It is another card than the one
     // above: the two names differ by the date, and the table keeps them apart. **It takes the
     // reasoning off without a refusal:** `none` asked is `none` answered — a line of code for
     // five tokens and not a thought (the gateway, the 16th of December 2026) — so the
-    // completion may name it too.
-    'deepseek/deepseek-v4.1-flash-1214': { window: 1024 * 1024 * 4, maxOutput: 393_000, ceiling: 'xhigh', efforts: ['none', 'low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
+    // completion may name it too. The chain of thought is returned by the chat route
+    // (`message.reasoning` / `delta.reasoning` with `include_reasoning: true`); the
+    // responses route of the gateway does not return it, so `preferChat` is on.
+    'deepseek/deepseek-v4.1-flash-1214': { window: 1024 * 1024 * 4, maxOutput: 393_000, ceiling: 'xhigh', efforts: ['none', 'low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto', preferChat: true },
     // **The models whose card the house does not hold.** The window and the answer are the
     // modest ones — the house would rather get an answer than a refusal — and the ladder of
     // the effort is the one every gateway takes. The `models` section of the config raises
@@ -152,6 +160,7 @@ export const DEFAULT_PROFILE = Object.freeze({
     ceiling: 'xhigh',
     efforts: ['low', 'medium', 'high', 'xhigh'],
     schemaChannel: 'auto',
+    preferChat: false,
 });
 
 /**
@@ -173,6 +182,7 @@ export function getModelProfile(model, config = null) {
         ceiling: override.ceiling === null ? null : (override.ceiling ?? base.ceiling),
         efforts: Array.isArray(override.efforts) ? override.efforts : base.efforts,
         schemaChannel: typeof override.schemaChannel === 'string' ? override.schemaChannel : base.schemaChannel,
+        preferChat: typeof override.preferChat === 'boolean' ? override.preferChat : (base.preferChat === true),
     };
 }
 

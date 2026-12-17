@@ -33,7 +33,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ApiError } from './errors.js';
+import { ApiError, outOfCredit } from './errors.js';
 import { apiErrorFrom, normalizeBaseURL, normalizeHeaders, readBody, retryDelayMs } from './http.js';
 import { createTransport } from './fetch.js';
 import { buildResponsesBody, createStreamReducer } from './responses.js';
@@ -51,6 +51,7 @@ import { parseSSE } from './sse.js';
 import { createApiLogger, redactBody } from './log.js';
 import { DECISIONS_PATH } from './decision.js';
 import { resolveModelRef } from '../model/refs.js';
+import { getModelProfile } from '../model/profiles.js';
 
 /** Statuses worth another try on the same backend. */
 export const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
@@ -544,26 +545,8 @@ export async function createClient({
             parallelToolCalls: wantedParallel,
         });
 
-        try {
-            return await call('responses', {
-                method: 'POST', body, kind: 'text', model: wantedModel, signal: callSignal,
-                stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
-            });
-        } catch (error) {
-            // A strict gateway may refuse one optional field of the Responses body —
-            // "Unsupported field: request.reasoning" is the common one. The field is
-            // optional: the model answers without it, only without the effort of the
-            // reasoning. So the field goes away and the call is repeated once.
-            if (!responsesRouteUnsupported(error)) {
-                const { body: stripped, removed } = stripRejectedResponsesFields(body, error);
-                if (!removed.length) throw error;
-                announce({ type: 'request.adjust', removed });
-                return await call('responses', {
-                    method: 'POST', body: stripped, kind: 'text', model: wantedModel, signal: callSignal,
-                    stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
-                    headers: sessionHeader(body, removed),
-                });
-            }
+        /** @returns {Promise<object>} the answer of the chat route */
+        const askChat = async () => {
             const gaps = chatGaps(body);
             if (gaps.length) {
                 announce({ type: 'transport.fallback', reason: `the host has no Responses API; dropped: ${gaps.join(', ')}` });
@@ -587,6 +570,56 @@ export async function createClient({
                 });
                 return normalizeChatResult(answer, { model: wantedModel });
             }
+        };
+
+        /** @returns {Promise<object>} the answer of the Responses route, with the field recovery */
+        const askResponses = async () => {
+            try {
+                return await call('responses', {
+                    method: 'POST', body, kind: 'text', model: wantedModel, signal: callSignal,
+                    stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
+                });
+            } catch (error) {
+                // A strict gateway may refuse one optional field of the Responses body —
+                // "Unsupported field: request.reasoning" is the common one. The field is
+                // optional: the model answers without it, only without the effort of the
+                // reasoning. So the field goes away and the call is repeated once.
+                if (responsesRouteUnsupported(error)) throw error;
+                const { body: stripped, removed } = stripRejectedResponsesFields(body, error);
+                if (!removed.length) throw error;
+                announce({ type: 'request.adjust', removed });
+                return await call('responses', {
+                    method: 'POST', body: stripped, kind: 'text', model: wantedModel, signal: callSignal,
+                    stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
+                    headers: sessionHeader(body, removed),
+                });
+            }
+        };
+
+        // **The chat route first where the gateway returns the reasoning only there.**
+        // The DeepSeek models of RouterAI answer `/chat/completions` with
+        // `message.reasoning` / `delta.reasoning` when `include_reasoning: true`, and the
+        // responses route does not return the chain of thought. The profile of the model
+        // names the route (`preferChat`); a host without the chat route falls back to
+        // the responses one as usual.
+        if (getModelProfile(wantedModel, config).preferChat === true) {
+            try {
+                return await askChat();
+            } catch (error) {
+                const status = Number(error?.status ?? 0);
+                const final = error?.name === 'AbortError' || error?.code === 'ABORTED'
+                    || status === 401 || status === 403 || outOfCredit(error);
+                if (final) throw error;
+                announce({ type: 'transport.fallback', reason: 'the chat route failed; trying the responses route' });
+            }
+        }
+
+        try {
+            return await askResponses();
+        } catch (error) {
+            if (error?.name === 'AbortError' || error?.code === 'ABORTED') throw error;
+            if (!responsesRouteUnsupported(error)) throw error;
+            return await askChat();
         }
     }
 

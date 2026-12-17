@@ -573,6 +573,7 @@ export function createChatStreamReducer({ emit = () => {}, model = null, ApiErro
     let text = '';
     let refusal = '';
     let reasoning = '';
+    let reasoningStarted = false;
     let usage = null;
     let finishReason = null;
     let streamError = null;
@@ -645,6 +646,10 @@ export function createChatStreamReducer({ emit = () => {}, model = null, ApiErro
         const delta = isRecord(choice?.delta) ? choice.delta : {};
         const reasoningPiece = textOf(delta.reasoning_content) || textOf(delta.reasoning);
         if (reasoningPiece) {
+            if (!reasoningStarted) {
+                reasoningStarted = true;
+                notify({ type: 'reasoning.start', itemId: `rs_${id ?? 'chat'}` });
+            }
             reasoning += reasoningPiece;
             notify({ type: 'reasoning.delta', text: reasoningPiece, itemId: `rs_${id ?? 'chat'}` });
         }
@@ -680,6 +685,7 @@ export function createChatStreamReducer({ emit = () => {}, model = null, ApiErro
             finishReason = choice.finish_reason;
             if (messageStarted || text) notify({ type: 'text.done', text, itemId: itemId() });
             if (reasoning) notify({ type: 'reasoning.done', text: reasoning, itemId: `rs_${id ?? 'chat'}` });
+            reasoningStarted = false;
             for (const [index, call] of calls.entries()) {
                 notify({ type: 'tool.args.done', itemId: `fc_${call.id ?? index}`, name: call.name, arguments: call.arguments || '{}' });
             }

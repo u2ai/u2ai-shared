@@ -183,6 +183,51 @@ test('the switch of the strict schema travels on its own', () => {
     assert.equal(body.structured_outputs, true);
 });
 
+test('the deepseek models of the gateway ask the chat route first, where the reasoning is returned', async () => {
+    const original = globalThis.fetch;
+    const calls = [];
+    const events = [];
+    globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url: String(url), body });
+        const chunk = (payload) => (async function* () { yield Buffer.from(`data: ${JSON.stringify(payload)}\n\n`); })();
+        return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'text/event-stream' }),
+            body: chunk({
+                id: 'chat_1', model: body.model,
+                choices: [{ index: 0, delta: { reasoning: 'thinking' }, finish_reason: null }],
+            }),
+        };
+    };
+    try {
+        const client = await createClient({
+            config: { model: 'deepseek/deepseek-v4.1-flash-1214', baseURL: 'https://example.test/api/v1', apiKey: 'k', retries: 0 },
+            env: {},
+        });
+        await client.responses.create({ input: 'hi', includeReasoning: true, stream: true, onEvent: (event) => events.push(event) });
+    } finally {
+        globalThis.fetch = original;
+    }
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/chat\/completions$/);
+    assert.equal(calls[0].body.include_reasoning, true);
+    assert.ok(events.some((event) => event.type === 'reasoning.delta' && event.text === 'thinking'));
+});
+
+test('a chat stream announces the beginning and the end of the thinking', () => {
+    const events = [];
+    const reducer = createChatStreamReducer({ emit: (event) => events.push(event), model: 'm' });
+    reducer.handle({ id: 'c1', choices: [{ index: 0, delta: { reasoning: 'first ' } }] });
+    reducer.handle({ id: 'c1', choices: [{ index: 0, delta: { reasoning: 'second' } }] });
+    reducer.handle({ id: 'c1', choices: [{ index: 0, delta: { content: 'answer' }, finish_reason: 'stop' }] });
+    assert.deepEqual(
+        events.filter((event) => String(event.type).startsWith('reasoning')).map((event) => event.type),
+        ['reasoning.start', 'reasoning.delta', 'reasoning.delta', 'reasoning.done'],
+    );
+    assert.equal(events.find((event) => event.type === 'reasoning.done').text, 'first second');
+});
+
 test('a chat answer with reasoning is read as reasoning', () => {
     const answer = fromChatCompletion({
         id: 'chat_1', model: 'm',
