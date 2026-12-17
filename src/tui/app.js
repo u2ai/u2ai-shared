@@ -354,7 +354,7 @@ export function createTuiApp({
             stop();
             process.off('SIGINT', onSignal);
             process.off('SIGTERM', onSignal);
-            return { code: resultCode ?? exit.code, outputs: state.outputs };
+            return { code: resultCode ?? exit.code, outputs: state.outputs, errors: state.logs.filter((item) => item.stream === 'stderr'), notice: state.notice };
         },
 
         stop,
