@@ -384,6 +384,33 @@ test('the backends of a route are the list of the config', () => {
     assert.equal(chain[0].apiKey, 'a-key');
 });
 
+test('the completion has its own hosts, with their own keys', () => {
+    const config = {
+        baseURL: 'https://primary.example/v1',
+        apiKey: 'k',
+        backends: [{ baseURL: 'https://a.example/v1', env: 'A_KEY' }],
+        completionBackends: [
+            { baseURL: 'http://127.0.0.1:11434/v1', apiKey: 'local-key' },
+            { baseURL: 'https://ghost.example/v1', env: 'GHOST_KEY' },
+        ],
+    };
+    const chain = resolveBackends(config, { kind: 'completion', env: { GHOST_KEY: 'ghost-key' } });
+    assert.deepEqual(chain.map((item) => item.baseURL), [
+        'http://127.0.0.1:11434/v1',
+        'https://ghost.example/v1',
+    ]);
+    // The key of the pool is its own: a local server needs none, and the key of the agent
+    // is not the key of the ghost text.
+    assert.equal(chain[0].apiKey, 'local-key');
+    assert.equal(chain[1].apiKey, 'ghost-key');
+    // Without a pool of its own the completion asks the hosts of the house.
+    const house = resolveBackends({ ...config, completionBackends: [] }, { kind: 'completion', env: { A_KEY: 'a-key' } });
+    assert.deepEqual(house.map((item) => item.baseURL), ['https://a.example/v1']);
+    // An empty pool is no pool: the hosts of the house answer the ghost text.
+    const empty = resolveBackends({ ...config, completionBackends: [] }, { kind: 'completion', env: { A_KEY: 'a-key' } });
+    assert.deepEqual(empty.map((item) => item.baseURL), ['https://a.example/v1']);
+});
+
 test('the window of silence and the refusal of the stream are told apart', () => {
     assert.ok(requestTimeoutMs({}, 'text') >= 5_000);
     assert.equal(streamUnsupported({ status: 400, message: 'stream is not supported' }), true);

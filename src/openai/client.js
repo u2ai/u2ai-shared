@@ -119,39 +119,59 @@ function keyOf(entry, env) {
  * `modelsBackends` wins over the general one (a model is often served by a host that the
  * general list does not know about).
  *
- * Two routes of the house are special:
+ * Three routes of the house are special:
  *
  * - `images` — the picture pool (`imagesBackends`), and it falls back to the general list;
  * - `layers` — the host that splits a screen into layers (`layerBackends`). It is served
  *   by one host and one model: a host without a key cannot answer it, and the host of the
- *   text route does not know the model at all.
+ *   text route does not know the model at all;
+ * - `completion` — the pool of the tab-completion (`completionBackends`). The ghost text
+ *   often lives on another gateway — a local server, another account of the same provider —
+ *   and it carries its own keys. A pool of its own is used as it is: a local server needs
+ *   no key at all, and the hosts of the agent are none of its business.
  *
  * @param {object} config
- * @param {{ kind?: 'text'|'images'|'layers', model?: string|null, env?: object }} [options]
+ * @param {{ kind?: 'text'|'images'|'layers'|'completion', model?: string|null, env?: object }} [options]
  * @returns {Array<{ baseURL: string, apiKey: string|null, headers: object, body: object, supports: object }>}
  * @exports
  * @ai.hint pure
  */
 export function resolveBackends(config, { kind = 'text', model = null, env = process.env } = {}) {
+    /**
+     * The hosts of one list of entries.
+     * @param {unknown[]} list
+     * @returns {Array<{ baseURL: string, apiKey: string|null, headers: object, body: object, supports: object }>}
+     */
+    const chainOf = (list) => {
+        const chain = [];
+        for (const entry of Array.isArray(list) ? list : []) {
+            if (!isRecord(entry)) continue;
+            const baseURL = textOf(entry.baseURL ?? entry.baseUrl).trim();
+            if (!baseURL) continue;
+            chain.push({
+                baseURL,
+                apiKey: keyOf(entry, env),
+                headers: normalizeHeaders(entry.headers),
+                body: isRecord(entry.body) ? { ...entry.body } : {},
+                supports: isRecord(entry.supports) ? { ...entry.supports } : {},
+            });
+        }
+        return chain;
+    };
+
+    // The pool of the completion: the hosts the ghost text goes to, with their own keys.
+    const own = kind === 'completion' ? chainOf(config?.completionBackends) : [];
+    if (own.length) {
+        // The completion has its own hosts: they are used as they are. A local server may
+        // answer without a key, and the host of the agent is not the host of the ghost text.
+        return own;
+    }
     const general = kind === 'images'
         ? (Array.isArray(config?.imagesBackends) && config.imagesBackends.length ? config.imagesBackends : config?.backends)
         : (kind === 'layers' ? config?.layerBackends : config?.backends);
     const perModel = model ? config?.modelsBackends?.[model] : null;
-    const entries = Array.isArray(perModel) && perModel.length ? perModel : (Array.isArray(general) ? general : []);
+    const chain = chainOf(Array.isArray(perModel) && perModel.length ? perModel : general);
 
-    const chain = [];
-    for (const entry of entries) {
-        if (!isRecord(entry)) continue;
-        const baseURL = textOf(entry.baseURL ?? entry.baseUrl).trim();
-        if (!baseURL) continue;
-        chain.push({
-            baseURL,
-            apiKey: keyOf(entry, env),
-            headers: normalizeHeaders(entry.headers),
-            body: isRecord(entry.body) ? { ...entry.body } : {},
-            supports: isRecord(entry.supports) ? { ...entry.supports } : {},
-        });
-    }
     // The layer route is served by one host and one model: a host without a key cannot answer,
     // and the host of the text route does not know the model at all.
     if (kind === 'layers') return chain.filter((item) => item.apiKey);
@@ -437,11 +457,15 @@ export async function createClient({
             attempts: [],
         };
         let lastError = null;
+        // A host that says "I do not serve this route" was not asked: the route itself is
+        // missing, and the caller may answer it another way.
+        let skippedForRoute = false;
         try {
             for (const backend of chain) {
                 if (supports && backend.supports?.[supports] === false) {
                     announce({ type: 'request.skip', backend: backend.baseURL, reason: `no ${supports} route` });
                     record.attempts.push({ backend: backend.baseURL, skipped: true, reason: `no ${supports} route` });
+                    skippedForRoute = true;
                     continue;
                 }
                 const attemptStarted = Date.now();
@@ -484,6 +508,12 @@ export async function createClient({
         record.durationMs = Date.now() - waitStarted;
         record.error = lastError?.message ?? 'No backend answered the request.';
         await writeRecord(record);
+        if (!lastError && skippedForRoute && supports === 'responses') {
+            // No host of the pool serves `/responses`: the chat route is the other way in, and
+            // the caller knows it. The status is the one of a missing route, so the fallback
+            // of the client reads it as one.
+            throw new ApiError(`No host serves the ${supports} route.`, { code: 'ROUTE_UNSUPPORTED', status: 404 });
+        }
         throw lastError ?? new ApiError('No backend answered the request.', { code: 'NO_BACKEND' });
     }
 
@@ -517,7 +547,7 @@ export async function createClient({
         truncation = null, verbosity = null, stream = false, signal: callSignal = null,
         onEvent: callEvent = null, previousResponseId = null, sessionId = null,
         structuredOutputs = null, promptCacheKey = null, toolChoice = null, parallelToolCalls = null,
-        includeReasoning = null,
+        includeReasoning = null, kind = 'text',
     } = {}) {
         const wantedModel = resolveModelRef(model ?? config?.model ?? null, config);
         // **The session of the provider.** The caller names it, or the config does: the
@@ -554,7 +584,7 @@ export async function createClient({
             const chatBody = toChatBody(body);
             try {
                 const answer = await call(CHAT_PATH, {
-                    method: 'POST', body: chatBody, kind: 'text', model: wantedModel, signal: callSignal,
+                    method: 'POST', body: chatBody, kind, model: wantedModel, signal: callSignal,
                     stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
                 });
                 return normalizeChatResult(answer, { model: wantedModel });
@@ -564,7 +594,7 @@ export async function createClient({
                 if (!removed.length) throw chatError;
                 announce({ type: 'request.adjust', removed });
                 const answer = await call(CHAT_PATH, {
-                    method: 'POST', body: stripped, kind: 'text', model: wantedModel, signal: callSignal,
+                    method: 'POST', body: stripped, kind, model: wantedModel, signal: callSignal,
                     stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
                     headers: sessionHeader(chatBody, removed),
                 });
@@ -576,7 +606,7 @@ export async function createClient({
         const askResponses = async () => {
             try {
                 return await call('responses', {
-                    method: 'POST', body, kind: 'text', model: wantedModel, signal: callSignal,
+                    method: 'POST', body, kind, model: wantedModel, signal: callSignal,
                     stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
                 });
             } catch (error) {
@@ -589,7 +619,7 @@ export async function createClient({
                 if (!removed.length) throw error;
                 announce({ type: 'request.adjust', removed });
                 return await call('responses', {
-                    method: 'POST', body: stripped, kind: 'text', model: wantedModel, signal: callSignal,
+                    method: 'POST', body: stripped, kind, model: wantedModel, signal: callSignal,
                     stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
                     headers: sessionHeader(body, removed),
                 });
@@ -626,6 +656,9 @@ export async function createClient({
     return {
         /**
          * The Responses API.
+         *
+         * `kind` names the pool of the request: `text` is the house, `completion` is the
+         * pool of the tab-completion (`completionBackends` of the config).
          */
         responses: {
             create: responsesCreate,

@@ -156,14 +156,14 @@ function normalizeFocusBox(box, frame) {
     }
     if (![x, y, width, height].every(Number.isFinite)) return null;
     if (frameWidth) {
-        x = min(max(0, x), frameWidth - 1);
+        x = Math.floor(min(max(0, x), frameWidth - 1));
         width = min(width, frameWidth - x);
     }
     if (frameHeight) {
-        y = min(max(0, y), frameHeight - 1);
+        y = Math.floor(min(max(0, y), frameHeight - 1));
         height = min(height, frameHeight - y);
     }
-    return { x, y, width: max(1, width), height: max(1, height) };
+    return { x, y, width: Math.max(1, Math.ceil(width)), height: Math.max(1, Math.ceil(height)) };
 }
 
 /**
@@ -426,10 +426,10 @@ function applyBoosts(options, output) {
     for (let i = 0; i < od.length; i += 4) od[i + 3] = 0;
     for (const raw of boosts) {
         if (!raw || typeof raw !== 'object') continue;
-        const x0 = ~~raw.x;
-        const y0 = ~~raw.y;
-        const x1 = ~~(Number(raw.x) + Number(raw.width));
-        const y1 = ~~(Number(raw.y) + Number(raw.height));
+        const x0 = Math.floor(Number(raw.x) || 0);
+        const y0 = Math.floor(Number(raw.y) || 0);
+        const x1 = Math.ceil((Number(raw.x) || 0) + (Number(raw.width) || 0));
+        const y1 = Math.ceil((Number(raw.y) || 0) + (Number(raw.height) || 0));
         const weight = Number(raw.weight ?? 1) * 255;
         if (!Number.isFinite(weight)) continue;
         for (let y = Math.max(0, y0); y < Math.min(output.height, y1); y += 1) {
@@ -447,8 +447,8 @@ function generateCrops(options, width, height) {
     const cropWidth = options.cropWidth || minDimension;
     const cropHeight = options.cropHeight || minDimension;
     for (let scale = options.maxScale; scale >= options.minScale - 1e-9; scale -= options.scaleStep) {
-        const w = Math.round(cropWidth * scale);
-        const h = Math.round(cropHeight * scale);
+        const w = Math.ceil(cropWidth * scale);
+        const h = Math.ceil(cropHeight * scale);
         if (w < 1 || h < 1) continue;
         for (let y = 0; y + h <= height; y += options.step) {
             for (let x = 0; x + w <= width; x += options.step) {
@@ -492,10 +492,10 @@ function opaqueIntegral(frame, threshold = 128) {
     }
     const total = sums[height * stride + width];
     const count = (crop) => {
-        const x0 = Math.max(0, Math.min(width, Math.round(crop.x)));
-        const y0 = Math.max(0, Math.min(height, Math.round(crop.y)));
-        const x1 = Math.max(0, Math.min(width, Math.round(crop.x + crop.width)));
-        const y1 = Math.max(0, Math.min(height, Math.round(crop.y + crop.height)));
+        const x0 = Math.max(0, Math.min(width, Math.floor(crop.x)));
+        const y0 = Math.max(0, Math.min(height, Math.floor(crop.y)));
+        const x1 = Math.max(0, Math.min(width, Math.ceil(crop.x + crop.width)));
+        const y1 = Math.max(0, Math.min(height, Math.ceil(crop.y + crop.height)));
         return sums[y1 * stride + x1] - sums[y0 * stride + x1] - sums[y1 * stride + x0] + sums[y0 * stride + x0];
     };
     return { total, count };
@@ -564,8 +564,8 @@ export function smartCropAnalysis(frame, options = {}) {
 
     if (aspect > 0) {
         const scale = min(frame.width / opts.width, frame.height / opts.height);
-        opts.cropWidth = ~~(opts.width * scale);
-        opts.cropHeight = ~~(opts.height * scale);
+        opts.cropWidth = Math.ceil(opts.width * scale);
+        opts.cropHeight = Math.ceil(opts.height * scale);
         opts.minScale = min(opts.maxScale, max(1 / scale, opts.minScale));
         if (opts.cropWidth > frame.width) opts.cropWidth = frame.width;
         if (opts.cropHeight > frame.height) opts.cropHeight = frame.height;
@@ -573,13 +573,13 @@ export function smartCropAnalysis(frame, options = {}) {
     if (opts.prescale !== false) {
         const prescale = min(max(256 / frame.width, 256 / frame.height), 1);
         if (prescale < 1) {
-            opts.cropWidth = ~~(opts.cropWidth * prescale);
-            opts.cropHeight = ~~(opts.cropHeight * prescale);
+            opts.cropWidth = Math.ceil(opts.cropWidth * prescale);
+            opts.cropHeight = Math.ceil(opts.cropHeight * prescale);
             opts.boost = opts.boost.map((boost) => ({
-                x: ~~(boost.x * prescale),
-                y: ~~(boost.y * prescale),
-                width: ~~(boost.width * prescale),
-                height: ~~(boost.height * prescale),
+                x: Math.floor(boost.x * prescale),
+                y: Math.floor(boost.y * prescale),
+                width: Math.ceil(boost.width * prescale),
+                height: Math.ceil(boost.height * prescale),
                 weight: boost.weight,
             }));
         }
@@ -607,7 +607,7 @@ export function smartCropAnalysis(frame, options = {}) {
     if (!topCrop) {
         const width = opts.cropWidth > 0 ? min(frame.width, opts.cropWidth) : frame.width;
         const height = opts.cropHeight > 0 ? min(frame.height, opts.cropHeight) : frame.height;
-        topCrop = { x: Math.round((frame.width - width) / 2), y: Math.round((frame.height - height) / 2), width, height, score: { total: 0 } };
+        topCrop = { x: Math.floor((frame.width - width) / 2), y: Math.floor((frame.height - height) / 2), width: Math.ceil(width), height: Math.ceil(height), score: { total: 0 } };
     }
     topCrop = clampBox(topCrop, frame.width, frame.height);
     const result = { topCrop, shape };
@@ -628,10 +628,10 @@ function buildAlphaMask(frame) {
 }
 
 function clampBox(crop, width, height) {
-    const w = max(1, min(width, Math.round(Number(crop.width) || width)));
-    const h = max(1, min(height, Math.round(Number(crop.height) || height)));
-    const x = max(0, min(width - w, Math.round(Number(crop.x) || 0)));
-    const y = max(0, min(height - h, Math.round(Number(crop.y) || 0)));
+    const w = max(1, min(width, Math.ceil(Number(crop.width) || width)));
+    const h = max(1, min(height, Math.ceil(Number(crop.height) || height)));
+    const x = max(0, min(width - w, Math.floor(Number(crop.x) || 0)));
+    const y = max(0, min(height - h, Math.floor(Number(crop.y) || 0)));
     return { ...crop, x, y, width: w, height: h };
 }
 
