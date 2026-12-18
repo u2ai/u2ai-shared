@@ -465,6 +465,52 @@ export function createFileSystem({ root, backend, limits = {}, messages = {}, pa
     };
 
     /**
+     * Every file and directory under one directory, without skipping the noisy folders
+     * and without following a symbolic link. A secret or a forbidden directory anywhere
+     * in the tree refuses the walk, so a transfer cannot copy what the access protects.
+     *
+     * @param {string} [relative]
+     * @param {{ limit?: number }} [options]
+     * @returns {Promise<{ path: string, entries: { path: string, type: 'file'|'directory', size: number }[] }>}
+     */
+    const walk = async (relative = '.', { limit = 10_000 } = {}) => {
+        const { abs, rel } = await resolve(relative, { allowRoot: true });
+        const info = typeof backend.stat === 'function' ? await backend.stat(abs) : null;
+        if (!info) throw new Error(`The directory is not found: ${relative}`);
+        if (!info.isDirectory) throw new Error(`It is not a directory: ${relative}`);
+        const entries = [];
+        /**
+         * Walk one directory.
+         * @param {string} directory the absolute path
+         * @param {string} prefix the path relative to the walked directory
+         * @returns {Promise<void>}
+         */
+        const visit = async (directory, prefix) => {
+            const items = await backend.readdir(directory);
+            const sorted = [...items].sort((a, b) => String(a?.name ?? '').localeCompare(String(b?.name ?? '')));
+            for (const item of sorted) {
+                const name = String(item?.name ?? '');
+                if (!name || name === '.' || name === '..') continue;
+                const child = prefix ? `${prefix}/${name}` : name;
+                if (item?.isSymbolicLink) throw new Error(`The symbolic link is not followed: ${child}`);
+                if (isForbiddenDirName(name)) throw new Error(`The access is denied: ${child}`);
+                if (isProtectedFileName(name)) throw new Error(`The file with the secret is not accessible: ${child}`);
+                if (entries.length >= limit) throw new Error(`The tree has more than ${limit} entries: ${relative}`);
+                if (item?.isDirectory) {
+                    entries.push({ path: child, type: 'directory', size: 0 });
+                    await visit(pathApi.join(directory, name), child);
+                } else if (item?.isFile) {
+                    entries.push({ path: child, type: 'file', size: Number.isFinite(item?.size) ? Number(item.size) : 0 });
+                } else {
+                    throw new Error(`The entry is neither a file nor a directory: ${child}`);
+                }
+            }
+        };
+        await visit(abs, '');
+        return { path: rel, entries };
+    };
+
+    /**
      * Remove a file.
      * @param {string} relative
      * @returns {Promise<{ path: string, removed: boolean }>}
@@ -548,6 +594,7 @@ export function createFileSystem({ root, backend, limits = {}, messages = {}, pa
         exists,
         list,
         listFiles,
+        walk,
         copy,
         remove,
         makeDir,
