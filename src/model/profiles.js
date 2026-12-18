@@ -109,6 +109,7 @@ export const MODEL_PROFILES = Object.freeze({
     // Gemini: the window is shared by the input, the thoughts and the output, and the
     // answer of one request stops at 64K.
     'google/gemini-4-hydrogen': { window: 1024 * 1024 * 4, maxOutput: 64 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
+    'google/gemini-helium': { window: 1024 * 1024 * 4, maxOutput: 64 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
     // Kimi: it takes the reasoning off without a refusal, so `none` stays on its ladder.
     'moonshotai/kimi-k3.1-pro': { window: 1024 * 1024 * 4, maxOutput: 944_000, ceiling: 'high', efforts: ['none', 'low', 'medium', 'high'], schemaChannel: 'auto' },
     // The completion model of the house: a window of a million tokens and no ceiling of
