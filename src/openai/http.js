@@ -214,14 +214,19 @@ export function createHttp({
             });
             /**
              * Record the first failure, destroy the request, and reject if headers have not arrived.
+             *
+             * The request is destroyed **without** an error: the failure is delivered through
+             * the promise and the iterator. `req.destroy(error)` from inside the error handler
+             * would emit `error` a second time, with no listener left — an uncaught exception
+             * that killed the whole process on a broken socket.
              * @param {Error} error
              * @returns {void}
              * @ai.hint io
              */
             const fail = (error) => {
                 failure ??= error;
-                req.destroy(error);
-                if (!settled) { settled = true; cleanup(); reject(error); }
+                if (!req.destroyed) req.destroy();
+                if (!settled) { settled = true; cleanup(); reject(failure); }
             };
             /**
              * Turn the abort signal into the first failure.
@@ -249,7 +254,10 @@ export function createHttp({
                 if (socket.connecting) socket.once('connect', () => clearTimeout(connectTimer));
                 else clearTimeout(connectTimer);
             });
-            req.once('error', (error) => {
+            // `on` and not `once`: a destroyed request may report its error more than once
+            // (a socket hang-up followed by the destroy of the request), and an `error` event
+            // without a listener is an uncaught exception.
+            req.on('error', (error) => {
                 if (failure) return; // Our own timeout / abort was already reported.
                 fail(new ErrorClass(`Network error: ${error.message}`,
                     { code: 'NETWORK_ERROR', retryable: transientNetwork(error), cause: error }));

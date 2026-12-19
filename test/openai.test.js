@@ -13,9 +13,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 
 import { ApiError, bodyStatus, isAbortError, outOfCredit } from '../src/openai/errors.js';
-import { apiErrorFrom, normalizeBaseURL, normalizeHeaders, retryDelayMs } from '../src/openai/http.js';
+import { apiErrorFrom, createHttp, normalizeBaseURL, normalizeHeaders, retryDelayMs } from '../src/openai/http.js';
 import {
     buildResponsesBody,
     createStreamReducer,
@@ -427,6 +428,37 @@ test('the decision route asks a question with a reason', () => {
     assert.equal(body.questions.q.type, 'noul');
     const answer = parseDecisionAnswer({ answers: { q: 0.9 }, model: 'm' });
     assert.equal(answer.answers.q, 0.9);
+});
+
+test('a socket that dies mid-request is an error of the promise, not a crash of the process', async () => {
+    // The host drops the connection without an answer: the request of the transport rejects
+    // with the network error and nothing is emitted unhandled (a second `error` event of a
+    // destroyed request has no listener and used to kill the process).
+    const server = http.createServer((req) => { req.socket.destroy(); });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const transport = createHttp({ idleTimeoutMs: 5_000, connectTimeoutMs: 1_000 });
+    try {
+        await assert.rejects(
+            async () => await transport.request({
+                url: `http://127.0.0.1:${port}/v1/images/generations`,
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{"model":"x","prompt":"y"}',
+            }),
+            (error) => {
+                assert.equal(error.code, 'NETWORK_ERROR');
+                assert.match(error.message, /Network error/);
+                return true;
+            },
+        );
+        // Let the error events of the destroyed socket reach the event loop: an unhandled
+        // `error` would be thrown here and fail the test file.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+        transport.close();
+        await new Promise((resolve) => server.close(resolve));
+    }
 });
 
 test('the thinking of the stream is accumulated, and its end is announced', () => {
