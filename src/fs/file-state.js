@@ -19,7 +19,7 @@
  *   те же, что и в файле.
  *
  * @exports FRAGMENT_LIMIT, CONTEXT_LINES, fragmentOf, numberedLines, stateBlock,
- *          hunksOf, applyHunks
+ *          hunksOf, hasHunkHeaders, applyHunks
  * @ai.tags fs, context, tokens
  * @ai.hint pure
  */
@@ -182,6 +182,26 @@ export function stateBlock({ path = '', text = '', fragment = null, title = '', 
 }
 
 /**
+ * The header of one hunk of a patch.
+ *
+ * Three forms are accepted: the format the server asks for (`@@ 12-18 @@`, and the
+ * single-line `@@ 12 @@`), and the header of a unified diff (`@@ -12,7 +12,7 @@`).
+ */
+const HUNK_HEADER_SOURCE = '^@@[ \\t]*(?:-(\\d+)(?:,(\\d+))?[ \\t]+\\+(\\d+)(?:,(\\d+))?[ \\t]*@@(?:[ \\t].*)?|(\\d+)[ \\t]*-[ \\t]*(\\d+)[ \\t]*@@|(\\d+)[ \\t]*@@)[ \\t]*$';
+
+/**
+ * Whether the answer carries at least one hunk header.
+ *
+ * @param {string} answer the answer of the model
+ * @returns {boolean}
+ * @exports
+ * @ai.hint pure
+ */
+export function hasHunkHeaders(answer) {
+    return new RegExp(HUNK_HEADER_SOURCE, 'm').test(String(answer ?? ''));
+}
+
+/**
  * The hunks of the answer of the model.
  *
  * The model answers with a piece and says which lines it replaces:
@@ -200,7 +220,7 @@ export function stateBlock({ path = '', text = '', fragment = null, title = '', 
  */
 export function hunksOf(answer, fallback = {}) {
     const raw = String(answer ?? '');
-    const pattern = /^@@\s*(\d+)\s*-\s*(\d+)\s*@@\s*$/gm;
+    const pattern = new RegExp(HUNK_HEADER_SOURCE, 'gm');
     const found = [...raw.matchAll(pattern)];
     if (!found.length) {
         const from = Number.isSafeInteger(fallback.from) && fallback.from > 0 ? fallback.from : 1;
@@ -211,12 +231,47 @@ export function hunksOf(answer, fallback = {}) {
     for (const [index, match] of found.entries()) {
         const start = match.index + match[0].length;
         const end = index + 1 < found.length ? found[index + 1].index : raw.length;
-        const text = raw.slice(start, end).replace(/^\n/, '').replace(/\s+$/, '');
-        hunks.push({
-            from: Number(match[1]),
-            to: Number(match[2]),
-            text,
-        });
+        let from;
+        let to;
+        let insert = false;
+        const unified = match[1] !== undefined;
+        if (unified) {
+            const oldStart = Number(match[1]);
+            const oldCount = match[2] === undefined ? 1 : Number(match[2]);
+            if (oldCount === 0) {
+                // An insertion after `oldStart`: the empty range `oldStart + 1 .. oldStart`.
+                from = oldStart + 1;
+                to = oldStart;
+                insert = true;
+            } else {
+                from = oldStart;
+                to = oldStart + oldCount - 1;
+            }
+        } else if (match[5] !== undefined) {
+            from = Number(match[5]);
+            to = Number(match[6]);
+        } else {
+            from = Number(match[7]);
+            to = from;
+        }
+        let text = raw.slice(start, end).replace(/^\r?\n/, '').replace(/(?:\r?\n)+$/, '');
+        let old = null;
+        if (unified) {
+            // A unified diff marks context with a space, additions with `+` and removals
+            // with `-`: the new text of the range is the context and the additions, and
+            // the removed lines are kept to check that the patch still fits the file.
+            const body = text.split(/\r?\n/);
+            const marked = body.filter((line) => line.length > 0).every((line) => /^[ +\-]/.test(line));
+            if (marked) {
+                old = body.filter((line) => line[0] !== '+').map((line) => line.slice(1));
+                text = body
+                    .filter((line) => line[0] !== '-')
+                    .map((line) => line.slice(1))
+                    .join('\n')
+                    .replace(/(?:\r?\n)+$/, '');
+            }
+        }
+        hunks.push({ from, to, text, ...(insert ? { insert: true } : {}), ...(old ? { old } : {}) });
     }
     return hunks;
 }
@@ -225,7 +280,8 @@ export function hunksOf(answer, fallback = {}) {
  * The file after the hunks are applied.
  *
  * The edits go from the bottom of the file up — so the numbers of the lines that were not
- * touched stay the numbers they had.
+ * touched stay the numbers they had. The line endings of the file and its final newline
+ * are kept as they were: a patch never turns a CRLF file into LF.
  *
  * @param {string} text the whole text of the file
  * @param {Array<{ from: number, to: number, text: string }>} hunks the hunks of the answer
@@ -235,16 +291,29 @@ export function hunksOf(answer, fallback = {}) {
  */
 export function applyHunks(text, hunks = []) {
     const list = Array.isArray(hunks) ? hunks : [];
+    const raw = String(text ?? '');
     if (!list.length) {
-        return String(text ?? '');
+        return raw;
     }
-    const lines = String(text ?? '').split(/\r?\n/);
-    const ordered = [...list].sort((left, right) => right.from - left.from);
+    const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+    const finalNewline = /\r?\n$/.test(raw);
+    const lines = raw.split(/\r?\n/);
+    if (finalNewline) {
+        lines.pop();
+    }
+    const ordered = [...list].sort((left, right) => (Number(right.from) || 1) - (Number(left.from) || 1));
     for (const hunk of ordered) {
-        const from = Math.max(1, Math.min(Number(hunk.from) || 1, lines.length));
-        const to = Math.max(from, Math.min(Number(hunk.to) || from, lines.length));
-        const replacement = hunk.text === '' ? [] : String(hunk.text).split(/\r?\n/);
-        lines.splice(from - 1, to - from + 1, ...replacement);
+        const fromRaw = Number(hunk.from);
+        const toRaw = Number(hunk.to);
+        const from = Number.isFinite(fromRaw) ? Math.max(1, Math.min(Math.trunc(fromRaw), lines.length + 1)) : 1;
+        const to = Number.isFinite(toRaw) ? Math.trunc(toRaw) : from;
+        // `to < from` is an insertion of the new text before `from` (no old lines removed).
+        const remove = Math.max(0, Math.min(to, lines.length) - from + 1);
+        const replacement = hunk.text === '' || hunk.text === null || hunk.text === undefined
+            ? []
+            : String(hunk.text).split(/\r?\n/);
+        lines.splice(from - 1, remove, ...replacement);
     }
-    return lines.join('\n');
+    const joined = lines.join(eol);
+    return finalNewline && joined.length ? `${joined}${eol}` : joined;
 }
