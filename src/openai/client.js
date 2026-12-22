@@ -97,6 +97,30 @@ function sessionHeader(body, removed) {
 }
 
 /**
+ * The refusal a gateway reported inside an answer instead of an HTTP error.
+ *
+ * A host may answer 200 and then stream `response.failed` (or an `error` event), or a chat
+ * completion with an `error` object. Such a refusal names the rejected field — for example
+ * `Unknown parameter: 'include_reasoning'` — and carries no HTTP status; the field recovery
+ * of the client must still see it.
+ * @param {object|null} answer the answer in the Responses shape
+ * @returns {ApiError|null}
+ * @ai.hint pure
+ */
+function failedErrorOf(answer) {
+    if (!isRecord(answer)) return null;
+    const error = isRecord(answer.error) ? answer.error : null;
+    if (!error && answer.status !== 'failed') return null;
+    const message = textOf(error?.message) || textOf(answer.status) || 'the model response failed';
+    const failure = new ApiError(message, {
+        code: 'RESPONSE_FAILED',
+        apiCode: textOf(error?.code) || null,
+        param: textOf(error?.param) || null,
+    });
+    return failure;
+}
+
+/**
  * The key of a backend entry: the inline key, then the named environment variable.
  * @param {object} entry
  * @param {Record<string, string|undefined>} env
@@ -263,6 +287,20 @@ export async function createClient({
         ? config.limits.requestRetries
         : (Number.isSafeInteger(config?.retries) ? config.retries : 3);
     const announce = (event) => { try { onEvent?.(event); } catch { /* an observer never breaks a request */ } };
+    // The optional fields a host already refused on one route: they are not sent again.
+    // A gateway that answers 200 and fails the response with "Unknown parameter: 'x'" would
+    // otherwise pay the same refused request on every turn of the run.
+    const refused = { responses: new Set(), chat: new Set() };
+    const withoutRefused = (route, value) => {
+        const names = [...refused[route]];
+        if (!names.length || !isRecord(value)) return value;
+        const next = { ...value };
+        for (const name of names) delete next[name];
+        return next;
+    };
+    const rememberRefused = (route, removed) => {
+        for (const name of Array.isArray(removed) ? removed : []) refused[route].add(name);
+    };
 
     // The log of the calls: one JSON record per request, with the whole chain of hosts.
     const logger = createApiLogger({
@@ -581,49 +619,99 @@ export async function createClient({
             if (gaps.length) {
                 announce({ type: 'transport.fallback', reason: `the host has no Responses API; dropped: ${gaps.join(', ')}` });
             }
-            const chatBody = toChatBody(body);
-            try {
-                const answer = await call(CHAT_PATH, {
-                    method: 'POST', body: chatBody, kind, model: wantedModel, signal: callSignal,
-                    stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
-                });
-                return normalizeChatResult(answer, { model: wantedModel });
-            } catch (chatError) {
-                // A strict gateway may refuse one optional field: drop it and repeat once.
-                const { body: stripped, removed } = stripRejectedFields(chatBody, chatError);
-                if (!removed.length) throw chatError;
+            let chatBody = withoutRefused('chat', toChatBody(body));
+            // A strict gateway may refuse one optional field — by an HTTP 400 or inside a
+            // stream / a failed answer (no status). Drop the named field and ask again.
+            for (let round = 0; round < 5; round += 1) {
+                let answer;
+                try {
+                    answer = await call(CHAT_PATH, {
+                        method: 'POST', body: chatBody, kind, model: wantedModel, signal: callSignal,
+                        stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
+                    });
+                } catch (chatError) {
+                    const { body: stripped, removed } = stripRejectedFields(chatBody, chatError);
+                    if (!removed.length) throw chatError;
+                    announce({ type: 'request.adjust', removed });
+                    rememberRefused('chat', removed);
+                    const headers = sessionHeader(chatBody, removed) ?? sessionHeader(body, removed);
+                    const retried = await call(CHAT_PATH, {
+                        method: 'POST', body: stripped, kind, model: wantedModel, signal: callSignal,
+                        stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
+                        headers,
+                    });
+                    const normalized = normalizeChatResult(retried, { model: wantedModel });
+                    const failure = failedErrorOf(normalized);
+                    if (!failure) return normalized;
+                    const next = stripRejectedFields(stripped, failure);
+                    if (!next.removed.length) return normalized;
+                    announce({ type: 'request.adjust', removed: next.removed });
+                    rememberRefused('chat', next.removed);
+                    chatBody = next.body;
+                    continue;
+                }
+                const normalized = normalizeChatResult(answer, { model: wantedModel });
+                const failure = failedErrorOf(normalized);
+                if (!failure) return normalized;
+                const { body: stripped, removed } = stripRejectedFields(chatBody, failure);
+                if (!removed.length) return normalized;
                 announce({ type: 'request.adjust', removed });
-                const answer = await call(CHAT_PATH, {
-                    method: 'POST', body: stripped, kind, model: wantedModel, signal: callSignal,
-                    stream: stream ? 'chat' : false, onEvent: callEvent, supports: 'chat',
-                    headers: sessionHeader(chatBody, removed),
-                });
-                return normalizeChatResult(answer, { model: wantedModel });
+                rememberRefused('chat', removed);
+                chatBody = stripped;
             }
+            throw new ApiError('The host refused the optional fields of the request.', { code: 'API_ERROR', status: 400 });
         };
 
         /** @returns {Promise<object>} the answer of the Responses route, with the field recovery */
         const askResponses = async () => {
-            try {
-                return await call('responses', {
-                    method: 'POST', body, kind, model: wantedModel, signal: callSignal,
-                    stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
-                });
-            } catch (error) {
-                // A strict gateway may refuse one optional field of the Responses body —
-                // "Unsupported field: request.reasoning" is the common one. The field is
-                // optional: the model answers without it, only without the effort of the
-                // reasoning. So the field goes away and the call is repeated once.
-                if (responsesRouteUnsupported(error)) throw error;
-                const { body: stripped, removed } = stripRejectedResponsesFields(body, error);
-                if (!removed.length) throw error;
+            let current = withoutRefused('responses', body);
+            // A strict gateway may refuse one optional field of the Responses body — by an
+            // HTTP 400 ("Unsupported field: request.reasoning") or inside a stream /
+            // `response.failed` (no status). The field is optional: drop it and ask again.
+            for (let round = 0; round < 5; round += 1) {
+                let headers = null;
+                let answer;
+                try {
+                    answer = await call('responses', {
+                        method: 'POST', body: current, kind, model: wantedModel, signal: callSignal,
+                        stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
+                    });
+                } catch (error) {
+                    if (responsesRouteUnsupported(error)) throw error;
+                    const { body: stripped, removed } = stripRejectedResponsesFields(current, error);
+                    if (!removed.length) throw error;
+                    announce({ type: 'request.adjust', removed });
+                    rememberRefused('responses', removed);
+                    headers = sessionHeader(current, removed);
+                    current = stripped;
+                }
+                if (!answer) {
+                    // The refusal came as HTTP 400: ask again with the dropped field.
+                    try {
+                        answer = await call('responses', {
+                            method: 'POST', body: current, kind, model: wantedModel, signal: callSignal,
+                            stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
+                            headers,
+                        });
+                    } catch (error) {
+                        if (responsesRouteUnsupported(error)) throw error;
+                        const { body: stripped, removed } = stripRejectedResponsesFields(current, error);
+                        if (!removed.length) throw error;
+                        announce({ type: 'request.adjust', removed });
+                        rememberRefused('responses', removed);
+                        current = stripped;
+                        continue;
+                    }
+                }
+                const failure = failedErrorOf(answer);
+                if (!failure) return answer;
+                const { body: stripped, removed } = stripRejectedResponsesFields(current, failure);
+                if (!removed.length) return answer;
                 announce({ type: 'request.adjust', removed });
-                return await call('responses', {
-                    method: 'POST', body: stripped, kind, model: wantedModel, signal: callSignal,
-                    stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
-                    headers: sessionHeader(body, removed),
-                });
+                rememberRefused('responses', removed);
+                current = stripped;
             }
+            throw new ApiError('The host refused the optional fields of the request.', { code: 'API_ERROR', status: 400 });
         };
 
         // **The chat route first where the gateway returns the reasoning only there.**

@@ -493,3 +493,107 @@ test('the thinking that comes only with the finished item is not lost', () => {
     assert.equal(parsed.reasoning, 'Готово.');
     assert.equal(parseResponse({ output: [] }).reasoning, '');
 });
+
+test('a field refused inside a failed response is dropped and the request repeated', async () => {
+    // Some gateways answer 200 and then fail the response with "Unknown parameter: 'include_reasoning'"
+    // — there is no HTTP 400, so the field recovery must also read the failed answer.
+    const original = globalThis.fetch;
+    const calls = [];
+    const sse = (events) => (async function* () {
+        for (const event of events) yield Buffer.from(`data: ${JSON.stringify(event)}\n\n`);
+    })();
+    globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url: String(url), body });
+        if ('include_reasoning' in body) {
+            return {
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/event-stream' }),
+                body: sse([
+                    { type: 'response.created', response: { id: 'r1', status: 'in_progress', model: 'm' } },
+                    {
+                        type: 'response.failed',
+                        response: {
+                            id: 'r1', status: 'failed', model: 'm', output: [],
+                            error: { code: 'invalid_request_error', message: "Unknown parameter: 'include_reasoning'." },
+                        },
+                    },
+                ]),
+            };
+        }
+        return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'text/event-stream' }),
+            body: sse([
+                { type: 'response.created', response: { id: 'r2', status: 'in_progress', model: 'm' } },
+                { type: 'response.output_text.delta', item_id: 'm1', delta: 'ok' },
+                { type: 'response.output_text.done', item_id: 'm1', text: 'ok' },
+                { type: 'response.completed', response: { id: 'r2', status: 'completed', model: 'm', output_text: 'ok', output: [] } },
+            ]),
+        };
+    };
+    const events = [];
+    let first;
+    let second;
+    try {
+        const client = await createClient({
+            config: { model: 'm', baseURL: 'https://example.test/api/v1', apiKey: 'k', retries: 0, includeReasoning: true },
+            env: {},
+            onEvent: (event) => events.push(event),
+        });
+        first = await client.responses.create({ input: 'hi', includeReasoning: true, stream: true });
+        // The refusal is remembered: the next call of the same client does not send the field again.
+        second = await client.responses.create({ input: 'again', includeReasoning: true, stream: true });
+    } finally {
+        globalThis.fetch = original;
+    }
+    assert.equal(calls.length, 3, 'the refused field is retried once, then remembered');
+    assert.equal(calls[0].body.include_reasoning, true);
+    assert.equal(calls[1].body.include_reasoning, undefined);
+    assert.equal(calls[2].body.include_reasoning, undefined);
+    assert.equal(second.status, 'completed');
+    assert.ok(events.some((event) => event.type === 'request.adjust' && event.removed.includes('include_reasoning')));
+    assert.equal(first.status, 'completed');
+});
+
+test('a chat answer with an error object is recovered by dropping the named field', async () => {
+    // The chat route may answer a non-stream body that carries an error instead of a status:
+    // the same recovery applies.
+    const original = globalThis.fetch;
+    const calls = [];
+    const bodyOf = (payload) => (async function* () { yield Buffer.from(JSON.stringify(payload)); })();
+    globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url: String(url), body });
+        if ('include_reasoning' in body) {
+            return {
+                status: 200,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                body: bodyOf({ error: { code: 'invalid_request_error', message: "Unknown parameter: 'include_reasoning'." } }),
+            };
+        }
+        return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            body: bodyOf({ id: 'chat_1', model: 'm', choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }),
+        };
+    };
+    try {
+        const client = await createClient({
+            config: {
+                model: 'm', baseURL: 'https://example.test/api/v1', apiKey: 'k', retries: 0, includeReasoning: true,
+                backends: [{ baseURL: 'https://example.test/api/v1', apiKey: 'k', supports: { responses: false } }],
+            },
+            env: {},
+        });
+        const answer = await client.responses.create({ input: 'hi', includeReasoning: true });
+        assert.equal(answer.status, 'completed');
+        assert.equal(answer.output_text, 'ok');
+    } finally {
+        globalThis.fetch = original;
+    }
+    assert.equal(calls.length, 2, 'the chat route retries without the refused field');
+    assert.match(String(calls[0].url), /\/chat\/completions$/);
+    assert.equal(calls[0].body.include_reasoning, true);
+    assert.equal(calls[1].body.include_reasoning, undefined);
+});

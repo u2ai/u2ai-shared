@@ -505,8 +505,10 @@ export function responsesRouteUnsupported(error) {
  * @ai.hint pure
  */
 export function stripRejectedFields(body, error, configured = []) {
-    if (error?.status !== 400) return { body, removed: [] };
-    const details = `${textOf(error?.param ? ` ${error.param}` : '')} ${textOf(error?.message)}`;
+    // An HTTP 400 is the usual refusal, but a gateway may also report the refusal inside a
+    // stream (`error` event) or a failed response — such an error carries no status.
+    if (error?.status && error.status !== 400) return { body, removed: [] };
+    const details = `${textOf(error?.param ? ` ${error.param}` : '')} ${textOf(error?.message)} ${textOf(error?.apiCode)}`;
     const removed = [];
     const next = { ...body };
     const fields = [...new Set([...REJECTABLE, ...configured])];
@@ -538,7 +540,9 @@ export function stripRejectedFields(body, error, configured = []) {
  * @ai.hint pure
  */
 export function stripRejectedResponsesFields(body, error, configured = []) {
-    if (error?.status !== 400) return { body, removed: [] };
+    // An HTTP 400 is the usual refusal, but a gateway may also report the refusal inside a
+    // stream (`error` event / `response.failed`) — such an error carries no status.
+    if (error?.status && error.status !== 400) return { body, removed: [] };
     const details = `${textOf(error?.param ? ` ${error.param}` : '')} ${textOf(error?.message)} ${textOf(error?.apiCode)}`;
     const removed = [];
     const next = { ...body };
