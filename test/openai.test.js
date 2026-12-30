@@ -216,6 +216,58 @@ test('the deepseek models of the gateway ask the chat route first, where the rea
     assert.ok(events.some((event) => event.type === 'reasoning.delta' && event.text === 'thinking'));
 });
 
+test('a provider refusal of the image format is retried without the attachments', async () => {
+    const original = globalThis.fetch;
+    const bodies = [];
+    const events = [];
+    let call = 0;
+    const chunk = (text) => (async function* () { yield Buffer.from(text); })();
+    globalThis.fetch = async (url, init) => {
+        call += 1;
+        const body = JSON.parse(init.body);
+        bodies.push(body);
+        if (call === 1) {
+            return {
+                status: 400,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                body: chunk(JSON.stringify({ error: { message: 'Invalid image: unsupported image format', type: 'invalid_request_error' } })),
+            };
+        }
+        return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            body: chunk(JSON.stringify({
+                id: 'resp_1', status: 'completed', model: body.model,
+                output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+                output_text: 'ok',
+            })),
+        };
+    };
+    try {
+        const client = await createClient({
+            config: { model: 'm', baseURL: 'https://example.test/api/v1', apiKey: 'k', retries: 0 },
+            env: {},
+            onEvent: (event) => events.push(event),
+        });
+        const input = [{
+            role: 'user',
+            content: [
+                { type: 'input_text', text: 'look' },
+                { type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo=' },
+            ],
+        }];
+        const answer = await client.responses.create({ input, stream: false });
+        assert.equal(answer.output_text, 'ok');
+        assert.equal(call, 2);
+        assert.equal(JSON.stringify(bodies[0]).includes('input_image'), true);
+        assert.equal(JSON.stringify(bodies[1]).includes('input_image'), false);
+        assert.equal(JSON.stringify(input).includes('input_image'), false, 'the conversation is cleaned');
+        assert.ok(events.some((event) => event.type === 'request.format_fallback'));
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
 test('a chat stream announces the beginning and the end of the thinking', () => {
     const events = [];
     const reducer = createChatStreamReducer({ emit: (event) => events.push(event), model: 'm' });

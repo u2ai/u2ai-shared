@@ -20,7 +20,7 @@
  * @depends node:crypto
  * @usedBy openai/responses, roles/index, openai/chat
  * @exports DATA_URL_PATTERN, scrubDataUrls, scrubItems, assetPart, assetNote, dataUrlExtension,
- *          sniffType, isTextBytes, noiseNote
+ *          sniffType, isTextBytes, noiseNote, looksLikeFormatRefusal, sanitizeRequestInput
  * @ai.tags data-urls, images, requests
  * @ai.hint pure
  */
@@ -488,6 +488,17 @@ export function assetPart(asset) {
  * @exports
  * @ai.hint pure
  */
+/**
+ * Cut the data URLs out of the items of a conversation.
+ *
+ * The items are the conversation of the role: the answer of a tool, the text of a message.
+ * The assets come back, and the caller puts them into the request as the parts they are.
+ * @param {object[]} items
+ * @param {{ minLength?: number }} [options]
+ * @returns {{ items: object[], assets: object[] }}
+ * @exports
+ * @ai.hint pure
+ */
 export function scrubItems(items, { minLength = 0, maxAssetBytes = 0 } = {}) {
     const assets = [];
     const out = [];
@@ -526,4 +537,89 @@ export function scrubItems(items, { minLength = 0, maxAssetBytes = 0 } = {}) {
         out.push(item);
     }
     return { items: out, assets };
+}
+
+/**
+ * Whether an error of the model request is a refusal of the **format** of the content
+ * (an invalid image, an unsupported media type, a broken attachment) rather than a
+ * network failure, an empty balance or a wrong model.
+ *
+ * Such a refusal is worth a retry **without the attachments**: the text of the
+ * conversation is still good, and the run must go on and try another way.
+ * @param {unknown} error
+ * @returns {boolean}
+ * @exports
+ * @ai.hint pure
+ */
+export function looksLikeFormatRefusal(error) {
+    if (!error || typeof error !== 'object') return false;
+    const status = Number(error.status ?? 0);
+    if (status === 401 || status === 402 || status === 403 || status === 404 || status === 408 || status === 409 || status === 429) return false;
+    if (status >= 500) return false;
+    if (error.name === 'AbortError' || error.code === 'ABORT_ERR' || error.code === 'ABORTED') return false;
+    if (error.code === 'ROUTE_UNSUPPORTED' || error.code === 'NETWORK_ERROR') return false;
+    if (![0, 400, 413, 415, 422].includes(status)) return false;
+    const details = typeof error.details === 'string'
+        ? error.details
+        : (error.details ? JSON.stringify(error.details) : '');
+    const text = [error.message, error.apiCode, error.param, error.code, details]
+        .filter(Boolean).join(' ').slice(0, 4000);
+    if (!text) return false;
+    const media = /(?:image|image_url|input_image|picture|vision|media|mime|content[-_ ]?type|base64|data[-_ ]?url|data:image|attachment|file_data|input_file|multimodal)/i;
+    const bad = /(?:invalid|unsupported|not supported|malformed|corrupt|decode|failed|cannot|can't|must be|wrong|bad|unrecognized|unknown|exceed|too large|too big|empty|missing|required|not allowed|refus)/i;
+    if (media.test(text) && bad.test(text)) return true;
+    if (status === 413) return true;
+    return /(?:request|payload|body|content)[^.]{0,80}(?:format|content|attachment)/i.test(text)
+        && /(?:invalid|unsupported|malformed|corrupt|decode|failed)/i.test(text);
+}
+
+/**
+ * The same conversation without the parts a gateway refused: images and files become short
+ * text notes, and data URLs in the text are scrubbed to notes so the next request does not
+ * turn them into attachments again.
+ * @param {object[]|object|string} input
+ * @param {{ note?: string }} [options]
+ * @returns {object[]|object|string}
+ * @exports
+ * @ai.hint pure
+ */
+export function sanitizeRequestInput(input, {
+    note = '[attachment omitted: the provider refused the image or the file format; continue with the text of the conversation]',
+} = {}) {
+    const scrubText = (value) => {
+        const text = String(value ?? '');
+        if (!text.includes('data:')) return text;
+        return scrubDataUrls(text).text;
+    };
+    const cleanPart = (part) => {
+        if (!part || typeof part !== 'object') return part;
+        if (['input_image', 'image_url', 'image', 'input_file', 'file'].includes(part.type)) {
+            return { type: 'input_text', text: note };
+        }
+        if (typeof part.text === 'string') return { ...part, text: scrubText(part.text) };
+        return part;
+    };
+    const cleanItem = (item) => {
+        if (!item || typeof item !== 'object') return item;
+        if (['input_image', 'image_url', 'image', 'input_file', 'file'].includes(item.type)) {
+            return cleanPart(item);
+        }
+        if (Array.isArray(item.content)) {
+            return { ...item, content: item.content.map(cleanPart) };
+        }
+        if (typeof item.content === 'string') {
+            return { ...item, content: scrubText(item.content) };
+        }
+        if (typeof item.output === 'string') {
+            return { ...item, output: scrubText(item.output) };
+        }
+        if (Array.isArray(item.output)) {
+            return { ...item, output: item.output.map(cleanPart) };
+        }
+        return item;
+    };
+    if (Array.isArray(input)) return input.map(cleanItem);
+    if (input && typeof input === 'object') return cleanItem(input);
+    if (typeof input === 'string') return scrubText(input);
+    return input;
 }

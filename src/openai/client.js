@@ -52,6 +52,7 @@ import { createApiLogger, redactBody } from './log.js';
 import { DECISIONS_PATH } from './decision.js';
 import { resolveModelRef } from '../model/refs.js';
 import { getModelProfile } from '../model/profiles.js';
+import { looksLikeFormatRefusal, sanitizeRequestInput } from '../media/data-urls.js';
 
 /** Statuses worth another try on the same backend. */
 export const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
@@ -574,11 +575,45 @@ export async function createClient({
 
     /**
      * The Responses API with a Chat Completions fallback for hosts without the route.
+     *
+     * A refusal of the **format** of the content (an invalid image, an unsupported media
+     * type) is not the end of the work: the request is repeated without the attachments
+     * and with the data URLs of the text replaced by notes, and the caller's conversation
+     * is cleaned in place so the next turn does not fail the same way.
      * @param {object} params
      * @returns {Promise<object>} the answer in the Responses shape
      * @ai.hint io
      */
-    async function responsesCreate({
+    async function responsesCreate(params = {}) {
+        try {
+            return await responsesCreateOnce(params);
+        } catch (error) {
+            if (!looksLikeFormatRefusal(error)) throw error;
+            const reason = String(error?.message ?? error).slice(0, 500);
+            announce({
+                type: 'request.format_fallback',
+                message: `The provider refused the request format (${reason}); retrying without the images/attachments.`,
+            });
+            if (Array.isArray(params.input)) {
+                const cleaned = sanitizeRequestInput(params.input);
+                params.input.splice(0, params.input.length, ...cleaned);
+            } else if (typeof params.input === 'string') {
+                params.input = sanitizeRequestInput(params.input);
+            }
+            if (Array.isArray(params.parts)) {
+                params.parts = sanitizeRequestInput(params.parts);
+            }
+            return await responsesCreateOnce(params);
+        }
+    }
+
+    /**
+     * One request of the Responses API (or the chat route) without the format recovery.
+     * @param {object} params
+     * @returns {Promise<object>}
+     * @ai.hint io
+     */
+    async function responsesCreateOnce({
         model = null, instructions = null, input = null, parts = null, tools = null,
         schema = null, schemaName = 'response', schemaChannel = 'auto', strict = true, effort = null,
         summary = null, mode = null, maxOutputTokens = null, temperature = null, store = false,
