@@ -71,6 +71,27 @@ async function pixelmatchOf() {
 }
 
 /**
+ * Read the pixels of a PNG with the asynchronous parser of `pngjs`.
+ *
+ * The synchronous reader of `pngjs@7` subclasses `zlib.Inflate` the pre-ES2015 way
+ * (`zlib.Inflate.call(this, opts)`), and Node.js 27 turned the zlib classes into ES
+ * classes — the call throws `Class constructor Inflate cannot be invoked without 'new'`.
+ * The asynchronous parser uses `zlib.createInflate()`, so it works on both Node.js 26
+ * and 27.
+ *
+ * @param {object} PNG the class of `pngjs`
+ * @param {Uint8Array|Buffer} bytes
+ * @returns {Promise<object>}
+ * @ai.hint io
+ */
+function readPng(PNG, bytes) {
+    return new Promise((resolve, reject) => {
+        const picture = new PNG();
+        picture.parse(bytes, (error, parsed) => (error ? reject(error) : resolve(parsed)));
+    });
+}
+
+/**
  * The module of `pngjs`, or null when the package has no such library.
  *
  * @type {Promise<object|null>|null}
@@ -181,8 +202,10 @@ export async function pixelCompare({
         return { ok: false, diff: null, ratio: null, width: null, height: null, diffImage: null, error: 'pngjs is not installed' };
     }
     try {
-        const first = png.PNG.sync.read(a);
-        const second = png.PNG.sync.read(b);
+        const [first, second] = await Promise.all([
+            readPng(png.PNG, a),
+            readPng(png.PNG, b),
+        ]);
         // The picture of the difference: она рисуется, если программа её попросила.
         const target = diff ? new png.PNG({ width: w, height: h }) : null;
         const count = match(first.data, second.data, target?.data ?? null, w, h, {
