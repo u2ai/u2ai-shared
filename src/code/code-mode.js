@@ -41,9 +41,9 @@
  *
  * @depends node:vm, node:worker_threads, node:path, node:url, memory/protocol, fs/ramdisk
  * @usedBy agent/code-mode, client/interface
- * @exports CODE_MODE_VERSION, CODE_MODE_LIMITS, CodeModeError, createCodeModeSpec,
- *          normalizeCodeMode, runCodeMode, runCodeModeWorker, codeModeMain,
- *          startCodeModeWorker, codeModeEntry
+ * @exports CODE_MODE_VERSION, CODE_MODE_LIMITS, CODE_MODE_LANGUAGES, CodeModeError,
+ *          normalizeCodeModeLanguage, createCodeModeSpec, normalizeCodeMode, runCodeMode,
+ *          runCodeModeWorker, codeModeMain, startCodeModeWorker, codeModeEntry
  * @ai.tags house, code-mode, sandbox, vm, worker
  * @ai.hint io
  */
@@ -51,6 +51,9 @@
 import { Worker, parentPort, workerData } from 'node:worker_threads';
 import vm from 'node:vm';
 import path from 'node:path';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createFrame, isFrame } from '../memory/protocol.js';
 import { createRamdiskFileSystem, createSharedByteCache, allocateMemory, RAMDISK_LIMITS } from '../fs/ramdisk.js';
@@ -112,6 +115,27 @@ export const CODE_MODE_LIMITS = Object.freeze({
     stdinBytes: 64 * 1024,
 });
 
+/** The languages of a program of Code Mode. */
+export const CODE_MODE_LANGUAGES = Object.freeze(['js', 'coffee', 'moonbit']);
+
+/**
+ * Normalize the language of a Code Mode program.
+ *
+ * `js` (the default), `coffee` / `coffeescript` and `moonbit` / `moon` / `mbt` are the
+ * names the model and the config may use. An unknown language stays JavaScript: the
+ * program is not silently compiled as another language.
+ * @param {string|null|undefined} language
+ * @returns {'js'|'coffee'|'moonbit'}
+ * @exports
+ * @ai.hint pure
+ */
+export function normalizeCodeModeLanguage(language) {
+    const name = String(language ?? '').trim().toLowerCase();
+    if (name === 'coffee' || name === 'coffeescript') return 'coffee';
+    if (name === 'moonbit' || name === 'moon' || name === 'mbt') return 'moonbit';
+    return 'js';
+}
+
 /**
  * The error of Code Mode: the code did not run, or it did not finish.
  *
@@ -165,7 +189,7 @@ export function codeModeEntry(name = CODE_MODE_ENTRY_NAME, depth = CODE_MODE_ENT
  * The spec says what the program may do: the code to run, the tools it may call, the
  * memory it may use and the time it may take.
  *
- * @param {{ code?: string, tools?: object[]|string[], timeoutMs?: number, outputBytes?: number,
+ * @param {{ code?: string, language?: string|null, tools?: object[]|string[], timeoutMs?: number, outputBytes?: number,
  *   ramdiskBytes?: number, cacheBytes?: number, shared?: SharedArrayBuffer|null,
  *   allowAllocate?: boolean, stdin?: string }} [raw]
  * @returns {object}
@@ -183,6 +207,10 @@ export function createCodeModeSpec(raw = {}) {
     return {
         version: CODE_MODE_VERSION,
         code: typeof source.code === 'string' ? source.code : '',
+        // The language of the program: `js` (the default), `coffee` (CoffeeScript 2,
+        // compiled to JavaScript before it enters the realm) or `moonbit` (compiled to
+        // JavaScript by the moon toolchain on the host side before it enters the realm).
+        language: normalizeCodeModeLanguage(source.language),
         // The catalogue of the tools: the names, and the description of every one of them.
         tools: Array.isArray(source.tools)
             ? source.tools.map((item) => (typeof item === 'string'
@@ -376,6 +404,20 @@ const REALM_SCRIPT = `(function (host) {
         names: Object.freeze(catalogue.map((entry) => entry.name)),
         describe: (name) => byName.get(String(name ?? '')) ?? null,
     });
+
+    // The bridge of the MoonBit program: the MoonBit compiler runs on the host side,
+    // and the generated JavaScript lives in this realm. It calls the tool by name and
+    // gets a string: the text of the tool, or JSON for an object. The report and the
+    // failure travel back to the host as plain strings.
+    globalThis.__codeModeCall = async (name, argsJson) => {
+        const envelope = JSON.parse(await host.call(String(name ?? ''), String(argsJson ?? '{}')));
+        if (!envelope.ok) throw new Error(envelope.error || 'The tool failed.');
+        const value = envelope.value;
+        if (typeof value === 'string') return value;
+        return JSON.stringify(value === undefined ? null : value);
+    };
+    globalThis.__codeModeReport = (value) => host.report(String(value ?? ''));
+    globalThis.__codeModeFail = (message) => host.fail(String(message ?? ''));
 
     // The libraries of the house: canvas, the wasm of ImageMagick, openvector.
     //
@@ -636,6 +678,166 @@ if (REALM_SCRIPT.slice(1).includes(String.fromCharCode(96))) {
  */
 export const CODE_MODE_TOOL = 'code_mode';
 
+/** The package manifest of the MoonBit program of Code Mode. */
+const MOONBIT_PKG = `import {
+  "moonbitlang/core/builtin",
+  "moonbitlang/core/string",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/js_async",
+  "moonbitlang/core/json",
+}
+
+pkgtype(kind: "executable")
+`;
+
+/**
+ * The prelude of the MoonBit program.
+ *
+ * The generated JavaScript runs in the realm, so the prelude calls the two bridges that
+ * the realm installs: `__codeModeCall` for a tool and `__codeModeReport` for the answer.
+ * `call_tool(name, args)` awaits the tool and answers with a string — the text of the
+ * tool, or JSON for an object.
+ */
+const MOONBIT_PRELUDE = `///|
+extern "js" fn __code_mode_call(name : String, args : String) -> @js_async.Promise[String] =
+  #| (name, args) => globalThis.__codeModeCall(name, args)
+
+///|
+extern "js" fn __code_mode_report(value : String) -> Unit =
+  #| (value) => globalThis.__codeModeReport(value)
+
+///|
+extern "js" fn __code_mode_fail(message : String) -> Unit =
+  #| (message) => globalThis.__codeModeFail(message)
+
+///|
+async fn call_tool(name : String, args : String) -> String {
+  @js_async.Promise::wait(__code_mode_call(name, args))
+}
+
+///|
+async fn main {
+  let answer = __program()
+  __code_mode_report(answer)
+}
+`;
+
+/**
+ * Wrap the body of the MoonBit program into the function the prelude calls.
+ *
+ * The model writes the body of an async function whose answer is a String. The `try`
+ * turns a raised error of the program into the failure of the run instead of a crash of
+ * the sandbox.
+ * @param {string} source
+ * @returns {string}
+ */
+function moonBitProgramSource(source) {
+    const body = String(source ?? '')
+        .split(/\r?\n/)
+        .map((line) => (line ? `    ${line}` : line))
+        .join('\n');
+    return `async fn __program() -> String {\n  try {\n${body}\n  } catch {\n    e => {\n      __code_mode_fail(e.to_string())\n      ""\n    }\n  }\n}\n`;
+}
+
+/**
+ * Find the MoonBit toolchain.
+ *
+ * The installer puts it into `~/.moon/bin`, which is not always in PATH. The explicit
+ * `U2AI_MOON_BIN` / `MOON_BIN` wins; then `MOON_HOME`; then the default home; then the
+ * bare name, which lets the system PATH answer.
+ * @returns {string}
+ */
+function moonBitBinary() {
+    const explicit = String(process.env.U2AI_MOON_BIN ?? process.env.MOON_BIN ?? '').trim();
+    if (explicit) return explicit;
+    const bin = process.env.MOON_HOME
+        ? path.join(process.env.MOON_HOME, 'bin')
+        : path.join(os.homedir(), '.moon', 'bin');
+    const exe = process.platform === 'win32' ? 'moon.exe' : 'moon';
+    const candidate = path.join(bin, exe);
+    return fs.existsSync(candidate) ? candidate : exe;
+}
+
+/**
+ * Run `moon` and collect its output.
+ * @param {string} binary
+ * @param {string[]} args
+ * @param {string} cwd
+ * @param {object} env
+ * @returns {Promise<{ ok: boolean, code: string|number, message: string, output: string }>}
+ */
+function runMoonBuild(binary, args, cwd, env) {
+    return new Promise((resolve) => {
+        execFile(binary, args, {
+            cwd,
+            env,
+            timeout: 120_000,
+            maxBuffer: 8 * 1024 * 1024,
+            windowsHide: true,
+        }, (error, stdout, stderr) => {
+            resolve({
+                ok: !error,
+                code: error?.code ?? 0,
+                message: error?.message ?? '',
+                output: [String(stdout ?? ''), String(stderr ?? '')]
+                    .filter((line) => line.trim())
+                    .join('\n')
+                    .trim(),
+            });
+        });
+    });
+}
+
+/**
+ * Compile a MoonBit program to JavaScript on the host side.
+ *
+ * The compiler runs in a temporary module of its own, and the generated JavaScript is
+ * read back and handed to the realm. The temporary module is removed in every case.
+ * @param {string} source the body of the MoonBit program
+ * @returns {Promise<string>} the JavaScript of the program
+ */
+async function compileMoonBitProgram(source) {
+    const binary = moonBitBinary();
+    const env = { ...process.env };
+    if (path.isAbsolute(binary)) {
+        const dir = path.dirname(binary);
+        const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
+        env[key] = `${dir}${path.delimiter}${env[key] ?? ''}`;
+    }
+    const root = await mkdtemp(path.join(os.tmpdir(), 'u2ai-moonbit-'));
+    try {
+        await writeFile(
+            path.join(root, 'moon.mod'),
+            'name = "codemode/program"\nversion = "0.1.0"\npreferred_target = "js"\n',
+            'utf8',
+        );
+        const pkg = path.join(root, 'cmd', 'main');
+        await mkdir(pkg, { recursive: true });
+        await writeFile(path.join(pkg, 'moon.pkg'), MOONBIT_PKG, 'utf8');
+        await writeFile(path.join(pkg, 'main.mbt'), MOONBIT_PRELUDE, 'utf8');
+        await writeFile(path.join(pkg, 'program.mbt'), moonBitProgramSource(source), 'utf8');
+        const built = await runMoonBuild(binary, ['build', '--target', 'js'], root, env);
+        if (!built.ok) {
+            if (built.code === 'ENOENT' || /ENOENT/.test(built.message)) {
+                throw new CodeModeError(
+                    'The language moonbit needs the moon toolchain, and it is not installed.',
+                    { reason: 'language' },
+                );
+            }
+            throw new CodeModeError(
+                `The MoonBit program is not valid:\n${built.output || built.message}`,
+                { reason: 'syntax' },
+            );
+        }
+        return await readFile(
+            path.join(root, '_build', 'js', 'debug', 'build', 'cmd', 'main', 'main.js'),
+            'utf8',
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
 /**
  * Run one program in the sandbox.
  *
@@ -646,7 +848,7 @@ export const CODE_MODE_TOOL = 'code_mode';
  * The program is the body of an async function: it may `await`, and it may `return` the
  * answer of the step.
  *
- * @param {{ code?: string, tools?: object[], shared?: SharedArrayBuffer|null,
+ * @param {{ code?: string, language?: string|null, tools?: object[], shared?: SharedArrayBuffer|null,
  *   allowAllocate?: boolean, ramdiskBytes?: number, cacheBytes?: number,
  *   timeoutMs?: number, outputBytes?: number, stdin?: string,
  *   onCall?: Function|null, onLog?: Function|null, onError?: Function|null }} request
@@ -657,6 +859,7 @@ export const CODE_MODE_TOOL = 'code_mode';
  */
 export async function runCodeMode({
     code = '',
+    language = 'js',
     tools = [],
     shared = null,
     allowAllocate = true,
@@ -679,6 +882,7 @@ export async function runCodeMode({
     if (!source.trim()) {
         throw new CodeModeError('The program is empty.', { reason: 'no-code' });
     }
+    const programLanguage = normalizeCodeModeLanguage(language);
 
     const catalogue = (Array.isArray(tools) ? tools : [])
         .map((item) => (typeof item === 'string'
@@ -720,6 +924,15 @@ export async function runCodeMode({
     /** @type {string[]} */
     const errors = [];
     let closed = false;
+    let moonSettled = false;
+    let moonResolve = null;
+    let moonReject = null;
+    const moonAnswer = programLanguage === 'moonbit'
+        ? new Promise((resolve, reject) => {
+            moonResolve = resolve;
+            moonReject = reject;
+        })
+        : null;
 
     /**
      * Cut the output to the limit.
@@ -799,6 +1012,19 @@ export async function runCodeMode({
         log: out,
         out,
         err,
+        report: (value) => {
+            if (moonSettled) return;
+            moonSettled = true;
+            moonResolve?.(String(value ?? ''));
+        },
+        fail: (message) => {
+            if (moonSettled) return;
+            moonSettled = true;
+            moonReject?.(new CodeModeError(
+                `The program failed: ${String(message ?? 'the MoonBit program failed')}`,
+                { reason: 'failed' },
+            ));
+        },
         in: () => String(stdin ?? '').slice(0, CODE_MODE_LIMITS.stdinBytes),
         maxBytes: () => String(CODE_MODE_LIMITS.maxBytes),
         call,
@@ -939,8 +1165,40 @@ export async function runCodeMode({
     // программу — с целью и назначением на её голове.
     let script;
     try {
-        script = new vm.Script(`(async () => {\n${source}\n})()`, { filename: 'code-mode:program.js' });
+        let prepared = source;
+        if (programLanguage === 'coffee') {
+            // CoffeeScript 2 is compiled on the host side, before the realm: the sandbox
+            // has no import and no require. The `do ->` wrapper makes the last expression
+            // the answer of the program (the implicit return of CoffeeScript), and the
+            // explicit `return` of a program works inside it as well.
+            let CoffeeScript;
+            try {
+                const loaded = await import('coffeescript');
+                CoffeeScript = loaded?.default ?? loaded;
+            } catch {
+                throw new CodeModeError(
+                    'The language coffee needs the coffeescript package, and it is not installed.',
+                    { reason: 'language' },
+                );
+            }
+            const indented = source.split(/\r?\n/).map((line) => (line ? `  ${line}` : line)).join('\n');
+            try {
+                prepared = CoffeeScript.compile(`return await do ->\n${indented}`, { bare: true });
+            } catch (error) {
+                throw new CodeModeError(
+                    `The CoffeeScript program is not valid: ${error?.message ?? String(error)}`,
+                    { reason: 'syntax', stack: error?.stack ?? null },
+                );
+            }
+        } else if (programLanguage === 'moonbit') {
+            // MoonBit is compiled to JavaScript by the toolchain of the host: the realm
+            // has no compiler and no process. The prelude of the program is in main.mbt,
+            // and the body of the model is in program.mbt.
+            prepared = await compileMoonBitProgram(source);
+        }
+        script = new vm.Script(`(async () => {\n${prepared}\n})()`, { filename: 'code-mode:program.js' });
     } catch (error) {
+        if (error instanceof CodeModeError) throw error;
         throw new CodeModeError(
             `The program is not valid: ${error?.message ?? String(error)}`,
             { reason: 'syntax', stack: error?.stack ?? null },
@@ -948,10 +1206,29 @@ export async function runCodeMode({
     }
 
     let value = null;
+    let timer = null;
     try {
-        value = await script.runInContext(context, { timeout: timeoutMs });
+        if (programLanguage === 'moonbit') {
+            // The generated program runs its async main by itself, and calls the report
+            // bridge when it is done. The timeout of the script covers the synchronous
+            // part; the timer covers the waits of the tools.
+            script.runInContext(context, { timeout: timeoutMs });
+            value = await Promise.race([
+                moonAnswer,
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new CodeModeError(
+                        `The program did not finish in ${timeoutMs} ms.`,
+                        { reason: 'timeout' },
+                    )), timeoutMs);
+                    timer.unref?.();
+                }),
+            ]);
+        } else {
+            value = await script.runInContext(context, { timeout: timeoutMs });
+        }
     } catch (error) {
         closed = true;
+        if (error instanceof CodeModeError) throw error;
         const reason = error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' ? 'timeout' : 'failed';
         throw new CodeModeError(
             reason === 'timeout'
@@ -959,6 +1236,8 @@ export async function runCodeMode({
                 : `The program failed: ${error?.message ?? String(error)}`,
             { reason, code: error?.code ?? null, stack: error?.stack ?? null },
         );
+    } finally {
+        if (timer) clearTimeout(timer);
     }
     closed = true;
 
@@ -1089,6 +1368,7 @@ export async function codeModeMain({ data = null, port = null } = {}) {
     try {
         report = await runCodeMode({
             code: spec.code,
+            language: spec.language,
             tools: spec.tools,
             shared: spec.shared,
             allowAllocate: spec.allowAllocate,

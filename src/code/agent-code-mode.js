@@ -40,7 +40,7 @@
  * @changed 2026-12-02 Кеш программ: готовая программа живёт в памяти процесса.
  */
 
-import { CODE_MODE_LIMITS, runCodeModeWorker, createCodeModeSpec } from '@u2ai/shared/code-mode';
+import { CODE_MODE_LIMITS, runCodeModeWorker, createCodeModeSpec, normalizeCodeModeLanguage } from '@u2ai/shared/code-mode';
 import { CODE_REPAIR_ATTEMPTS } from './code-repair.js';
 import { createCodeCache, codeCacheKey, codeCacheStats } from '@u2ai/shared/code-cache';
 
@@ -108,7 +108,7 @@ export function codeModeToolSpec() {
     return {
         type: 'function',
         name: CODE_MODE_TOOL,
-        description: 'Write a JavaScript program and run it in a sandbox, instead of calling the '
+        description: 'Write a program (JavaScript, CoffeeScript 2 or MoonBit) and run it in a sandbox, instead of calling the '
             + 'tools one by one. The program runs in its own worker with its own realm: it has no '
             + 'process, no require and no network, and it cannot touch the disk by itself — but it '
             + 'may call your tools, and every call travels back to this process, which runs it with '
@@ -133,6 +133,14 @@ export function codeModeToolSpec() {
                     description: 'The program. The body of an async function: it may await, and it '
                         + 'may return the answer of the step. The tools are called as '
                         + '`await tools.name({ ... })`.',
+                },
+                language: {
+                    type: 'string',
+                    enum: ['js', 'coffee', 'moonbit'],
+                    description: 'The language of the program: js (the default), coffee '
+                        + '(CoffeeScript 2) or moonbit (MoonBit, compiled to JavaScript on the host '
+                        + 'and run in the sandbox). CoffeeScript and MoonBit are compiled before the '
+                        + 'sandbox runs the program.',
                 },
                 purpose: {
                     type: 'string',
@@ -187,6 +195,11 @@ export function codeModeInstruction(names = [], { facilities = null } = {}) {
         'You may write a program instead of calling the tools one by one. Call `code_mode` with the',
         'body of an async function; the program runs in a sandbox of its own, and every tool it calls',
         'travels back to this process, which runs it with your rights and your rules.',
+        'The program is JavaScript by default; `language: "coffee"` writes it in CoffeeScript 2,',
+        'which is compiled to JavaScript before it runs (the last expression is returned).',
+        '`language: "moonbit"` writes it in MoonBit: the program is the body of an async function',
+        'whose answer is a `String`, the tools are called as `call_tool("name", "{json}")`, the',
+        'last expression is returned, and `@json.parse` / `@json.Json::stringify` read and write JSON.',
         '',
         '```js',
         'const a = await tools.read_file({ path: "a.txt" });',
@@ -433,6 +446,7 @@ export function createCodeModeRunner({
 
     return async function run(args = {}) {
         const code = String(args?.code ?? '');
+        const language = normalizeCodeModeLanguage(args?.language);
         const wanted = Number.isSafeInteger(Number(args?.timeoutMs)) && Number(args.timeoutMs) > 0
             ? Number(args.timeoutMs)
             : timeoutMs;
@@ -485,19 +499,25 @@ export function createCodeModeRunner({
             // The cache holds the **ready program** — with the purpose and the goal in
             // the comment at its head. The note is the same for every attempt, and
             // building it again each time is work without a reason.
-            const key = codeModeCacheKey(source, catalogue(), note);
+            const key = codeModeCacheKey(source, catalogue(), language === 'js' ? note : `${language}\n${note}`);
             const store = cache ?? houseCache;
             let program = store.getValue(key);
             // The house knew this program before: it did not build it again.
             if (program) cached = true;
             if (!program) {
-                program = note
-                    ? `/*\n${note.replace(/\*\//g, '* /')}\n*/\n\n${source}`
-                    : source;
+                const comment = note
+                    ? (language === 'coffee'
+                        ? `###\n${note.replace(/###/g, '# # #')}\n###\n\n`
+                        : (language === 'moonbit'
+                            ? `${note.split(/\r?\n/).map((line) => `// ${line}`).join('\n')}\n\n`
+                            : `/*\n${note.replace(/\*\//g, '* /')}\n*/\n\n`))
+                    : '';
+                program = `${comment}${source}`;
                 store.putValue(key, program, Buffer.byteLength(program, 'utf8'));
             }
             const spec = createCodeModeSpec({
                 code: program,
+                language,
                 tools: catalogue(),
                 timeoutMs: wanted,
                 shared: shared ?? null,
@@ -570,6 +590,7 @@ export function createCodeModeRunner({
             try {
                 fixed = await repair({
                     code: source,
+                    language,
                     reason: why,
                     output: report.output ?? '',
                     error: report.error ?? '',

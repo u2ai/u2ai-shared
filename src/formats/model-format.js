@@ -96,10 +96,10 @@ export function formatHint(format) {
     const name = String(format ?? '').trim().toLowerCase();
     if (name === 'toon') {
         return [
-            'The answer is in TOON. The header of an array says how many rows it has and',
-            'what fields they have: `name[3]{id,title}:` and then one row per element, indented',
-            'by two spaces. The values are separated by commas, and a value that holds a comma',
-            'or a quote is put in quotes.',
+            'The answer is in TOON. An array has a header with its length and fields: `[3]{id,title}:`',
+            'for a root array (no name before the bracket), or `items[3]{id,title}:` when the array is',
+            'the field `items` of an object; then one row per element, indented by two spaces. The values',
+            'are separated by commas, and a value that holds a comma or a quote is put in quotes.',
         ].join('\n');
     }
     if (name === 'json5') {

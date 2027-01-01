@@ -189,6 +189,7 @@
   "license": "MIT",
   "dependencies": {
     "@toon-format/toon": "^4.4.0",
+    "coffeescript": "^2.7.1",
     "json-6": "^1.1.7",
     "json5": "^2.2.3",
     "jsox": "^1.2.128",

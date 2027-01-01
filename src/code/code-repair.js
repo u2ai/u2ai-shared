@@ -77,14 +77,26 @@ export function responseText(raw) {
  * @exports
  * @ai.hint pure
  */
-export function codeRepairInstructions({ attempt = 2, maxAttempts = CODE_REPAIR_ATTEMPTS, reason = '' } = {}) {
+export function codeRepairInstructions({ attempt = 2, maxAttempts = CODE_REPAIR_ATTEMPTS, reason = '', language = 'js' } = {}) {
+    const name = String(language ?? '').trim().toLowerCase();
+    const coffee = name === 'coffee' || name === 'coffeescript';
+    const moonbit = name === 'moonbit' || name === 'moon' || name === 'mbt';
+    const programName = moonbit ? 'MoonBit' : (coffee ? 'CoffeeScript 2' : 'JavaScript');
     const lines = [
-        'You are repairing a JavaScript program that failed to run in a sandbox.',
+        `You are repairing a ${programName} program that failed to run in a sandbox.`,
         '',
         '- Answer with **the fixed program and nothing else**: no explanation, no apology,',
         '  no markdown fence, no words before or after the code.',
-        '- The program is the body of an async function. It may `await`, and it may',
-        '  `return` the answer of the step.',
+        ...(moonbit
+            ? [
+                '- The program is the body of `async fn __program() -> String`: the last expression',
+                '  is the answer as a `String`, tools are called as `call_tool("name", "{json}")`',
+                '  (it awaits), and `@json.parse` / `@json.Json::stringify` read and write JSON.',
+            ]
+            : [
+                '- The program is the body of an async function. It may `await`, and it may',
+                '  `return` the answer of the step.',
+            ]),
         '- Keep the tools it already uses: they are the tools of this turn, and they are',
         '  the only ones it may call.',
         '- The cause of the failure is below. Fix that cause; do not rewrite the whole',
@@ -114,10 +126,14 @@ export function codeRepairInstructions({ attempt = 2, maxAttempts = CODE_REPAIR_
  * @exports
  * @ai.hint pure
  */
-export function codeRepairInput({ code = '', reason = '', output = '', error = '', attempt = 2 } = {}) {
+export function codeRepairInput({ code = '', reason = '', output = '', error = '', attempt = 2, language = 'js' } = {}) {
+    const name = String(language ?? '').trim().toLowerCase();
+    const fence = name === 'coffee' || name === 'coffeescript'
+        ? 'coffee'
+        : (name === 'moonbit' || name === 'moon' || name === 'mbt' ? 'moonbit' : 'js');
     const lines = [
         `## The program (attempt ${attempt})`,
-        '```js',
+        `\`\`\`${fence}`,
         String(code ?? ''),
         '```',
     ];
@@ -188,6 +204,7 @@ export async function repairProgram({
     model = null,
     effort = null,
     code = '',
+    language = 'js',
     reason = '',
     output = '',
     error = '',
@@ -209,10 +226,10 @@ export async function repairProgram({
     try {
         raw = await client.responses.create({
             model: model ?? null,
-            instructions: codeRepairInstructions({ attempt, maxAttempts, reason }),
+            instructions: codeRepairInstructions({ attempt, maxAttempts, reason, language }),
             input: [{
                 role: 'user',
-                content: [textPart(codeRepairInput({ code: program, reason, output, error, attempt }))],
+                content: [textPart(codeRepairInput({ code: program, reason, output, error, attempt, language }))],
             }],
             // The narrow request: no tools and no schema — the model needs the code and
             // nothing else.

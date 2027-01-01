@@ -23,6 +23,7 @@ import {
     CodeModeError,
     createCodeModeSpec,
     normalizeCodeMode,
+    normalizeCodeModeLanguage,
     runCodeMode,
     runCodeModeWorker,
     codeModeEntry,
@@ -151,6 +152,95 @@ test('the key of a program is the same for the same text and differs for another
     // The order of the tools does not matter: the set is the same set.
     assert.equal(a, b);
     assert.notEqual(a, c);
+});
+
+test('the spec keeps the language of the program, and JavaScript is the default', () => {
+    assert.equal(createCodeModeSpec({ code: 'return 1;' }).language, 'js');
+    assert.equal(createCodeModeSpec({ language: 'coffee' }).language, 'coffee');
+    assert.equal(createCodeModeSpec({ language: 'CoffeeScript' }).language, 'coffee');
+    assert.equal(normalizeCodeModeLanguage('js'), 'js');
+    assert.equal(normalizeCodeModeLanguage('coffeescript'), 'coffee');
+    assert.equal(normalizeCodeModeLanguage('moonbit'), 'moonbit');
+    assert.equal(normalizeCodeModeLanguage('moon'), 'moonbit');
+    assert.equal(normalizeCodeModeLanguage('mbt'), 'moonbit');
+    assert.equal(createCodeModeSpec({ language: 'moonbit' }).language, 'moonbit');
+    assert.equal(normalizeCodeModeLanguage('unknown'), 'js');
+});
+
+test('a CoffeeScript program runs in the sandbox with an implicit return', async () => {
+    const report = await runCodeModeWorker({
+        spec: {
+            language: 'coffee',
+            code: `
+                answer = await tools.read_file path: 'note.txt'
+                { answer }
+            `,
+            tools: [{ name: 'read_file', description: 'reads a file', parameters: null }],
+            timeoutMs: 10_000,
+        },
+        onCall: async ({ name, arguments: args }) => (
+            name === 'read_file' && args.path === 'note.txt' ? 'from coffee' : 'other'
+        ),
+    });
+    assert.equal(report.ok, true, report.error ?? '');
+    assert.equal(report.value.answer, 'from coffee');
+});
+
+test('a CoffeeScript syntax error is told as a syntax error of Code Mode', async () => {
+    await assert.rejects(
+        async () => await runCodeMode({
+            language: 'coffee',
+            code: 'if (',
+            onCall: async () => 'ok',
+        }),
+        (error) => error instanceof CodeModeError && error.reason === 'syntax',
+    );
+});
+
+test('a MoonBit program runs in the sandbox and calls the tools', async (t) => {
+    const report = await runCodeModeWorker({
+        spec: {
+            language: 'moonbit',
+            code: `
+let raw = call_tool("read_file", "{\\"path\\":\\"note.txt\\"}")
+let data = @json.parse(raw)
+@json.Json::stringify(data)
+            `,
+            tools: [{ name: 'read_file', description: 'reads a file', parameters: null }],
+            timeoutMs: 30_000,
+        },
+        onCall: async ({ name, arguments: args }) => {
+            if (name === 'read_file' && args.path === 'note.txt') return JSON.stringify({ note: 'from moonbit' });
+            throw new Error('other');
+        },
+    });
+    if (!report.ok && report.reason === 'language') {
+        t.skip(report.error ?? 'the moon toolchain is not installed');
+        return;
+    }
+    assert.equal(report.ok, true, report.error ?? '');
+    assert.deepEqual(JSON.parse(report.value), { note: 'from moonbit' });
+    assert.equal(report.calls.length, 1);
+    assert.equal(report.calls[0].arguments.path, 'note.txt');
+});
+
+test('a MoonBit program that does not compile is a syntax error of Code Mode', async (t) => {
+    try {
+        await runCodeMode({
+            language: 'moonbit',
+            code: 'let x =',
+            onCall: async () => 'ok',
+        });
+        assert.fail('the program must not compile');
+    } catch (error) {
+        if (error instanceof CodeModeError && error.reason === 'language') {
+            t.skip(error.message);
+            return;
+        }
+        assert.ok(error instanceof CodeModeError, 'the error is a CodeModeError');
+        assert.equal(error.reason, 'syntax');
+        assert.match(error.message, /MoonBit/);
+    }
 });
 
 test('the cache of the programs keeps the program that ran', () => {
