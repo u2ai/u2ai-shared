@@ -41,6 +41,7 @@
  */
 
 import { CODE_MODE_LIMITS, runCodeModeWorker, createCodeModeSpec, normalizeCodeModeLanguage } from '@u2ai/shared/code-mode';
+import { stringify as stringifyLossless } from 'lossless-json5';
 import { CODE_REPAIR_ATTEMPTS } from './code-repair.js';
 import { createCodeCache, codeCacheKey, codeCacheStats } from '@u2ai/shared/code-cache';
 
@@ -633,11 +634,15 @@ export function createCodeModeRunner({
                 text = answer;
             } else {
                 try {
-                    text = JSON.stringify(answer, (key, value) => (
-                        typeof value === 'bigint' ? `${value}n` : value
-                    ), 2);
+                    text = stringifyLossless(answer, null, 2);
                 } catch {
-                    text = String(answer);
+                    try {
+                        text = JSON.stringify(answer, (key, value) => (
+                            typeof value === 'bigint' ? `${value}n` : value
+                        ), 2);
+                    } catch {
+                        text = String(answer);
+                    }
                 }
             }
         }

@@ -26,9 +26,8 @@
 
 import { ApiError } from './errors.js';
 import { MAX_ASSET_BYTES, assetPart, scrubDataUrls, scrubItems } from '../media/data-urls.js';
-import { parseData } from '../formats/formats.js';
+import { parseData, parseJson5 } from '../formats/formats.js';
 import { formatHint } from '../formats/model-format.js';
-import JSON5 from 'json5';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const textOf = (value) => (typeof value === 'string' ? value : '');
@@ -356,7 +355,7 @@ export function extractToolCalls(raw) {
         let args = null;
         let parseError = null;
         try {
-            args = JSON5.parse(rawArgs);
+            args = parseJson5(rawArgs);
             if (!args || typeof args !== 'object' || Array.isArray(args)) {
                 parseError = 'arguments must be a JSON object';
                 args = null;

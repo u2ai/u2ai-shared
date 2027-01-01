@@ -192,9 +192,8 @@
     "@toon-format/toon": "^4.4.0",
     "coffeescript": "^2.7.1",
     "json-6": "^1.1.7",
-    "json-with-bigint": "^3.5.14",
-    "json5": "^2.2.3",
     "jsox": "^1.2.128",
+    "lossless-json5": "^4.3.4",
     "yaml": "^2.9.1"
   },
   "optionalDependencies": {

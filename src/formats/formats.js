@@ -26,20 +26,107 @@
  *   задача: модель должна сгенерировать нормальный формат, а парсер — честно сказать,
  *   что не разобрал.
  *
- * @depends json-with-bigint, json5, json-6, jsox, yaml, @toon-format/toon
+ * @depends lossless-json5, json-6, jsox, yaml, @toon-format/toon
  * @usedBy util/text, openai/responses, agent/tools
- * @exports FORMATS, holdsBigInt, parseData, encodeData, bestFormat, detectFormat, formatOf
+ * @exports FORMATS, holdsBigInt, holdsLosslessNumber, parseJson5, stringifyJson5, parseData, encodeData, bestFormat, detectFormat, formatOf
  * @ai.tags house, formats, parse, encode
  * @ai.hint pure
  * @changed 2026-11-29 Универсальный парсер дома: JSON, JSON5, JSON6, JSOX, TOON, YAML.
  */
 
-import { JSONParse, JSONStringify } from 'json-with-bigint';
-import JSON5 from 'json5';
+import {
+    parse as parseLosslessJson,
+    parseJSON5,
+    stringify as stringifyLosslessJson,
+    stringifyJSON5,
+    LosslessNumber,
+    isLosslessNumber,
+    isSafeNumber,
+    isInteger,
+} from 'lossless-json5';
 import JSON6 from 'json-6';
 import JSOX from 'jsox';
 import YAML from 'yaml';
 import { encode as toonEncode, decode as toonDecode } from '@toon-format/toon';
+
+/**
+ * Read one JSON number: a safe value stays a regular number, a big integer becomes BigInt,
+ * and a number that cannot survive as a `number` becomes a `LosslessNumber`.
+ * @param {string} value the token of the number
+ * @returns {number|bigint|LosslessNumber}
+ * @ai.hint pure
+ */
+function parseJsonNumber(value) {
+    if (isSafeNumber(value)) return Number(value);
+    if (isInteger(value)) return BigInt(value);
+    return new LosslessNumber(value);
+}
+
+/**
+ * Read one JSON5 number: safe values and special tokens stay regular numbers, a big
+ * integer becomes BigInt, and a finite number that no `number` can keep becomes a
+ * `LosslessNumber` with its canonical decimal spelling.
+ * @param {string} value the token of the number
+ * @returns {number|bigint|LosslessNumber}
+ * @ai.hint pure
+ */
+function parseJson5Number(value) {
+    const raw = String(value);
+    let sign = '';
+    let unsigned = raw;
+    if (unsigned[0] === '+' || unsigned[0] === '-') {
+        sign = unsigned[0];
+        unsigned = unsigned.slice(1);
+    }
+    if (unsigned === 'Infinity') return sign === '-' ? -Infinity : Infinity;
+    if (unsigned === 'NaN') return NaN;
+    if (/^0[xX][0-9a-fA-F]+$/.test(unsigned)) {
+        const magnitude = BigInt(unsigned);
+        if (magnitude <= BigInt(Number.MAX_SAFE_INTEGER)) {
+            const number = Number(magnitude);
+            return sign === '-' ? -number : number;
+        }
+        return sign === '-' ? -magnitude : magnitude;
+    }
+    let normalized = unsigned;
+    if (normalized.startsWith('.')) normalized = `0${normalized}`;
+    if (normalized.endsWith('.')) normalized = `${normalized}0`;
+    if (sign === '-') normalized = `-${normalized}`;
+    if (isSafeNumber(normalized)) return Number(normalized);
+    if (isInteger(normalized)) return BigInt(normalized);
+    return new LosslessNumber(normalized);
+}
+
+/**
+ * Parse JSON5 without losing big or precise numbers: the same number strategy as JSON,
+ * plus the loose JSON5 syntax (comments, unquoted keys, single quotes, hex, `Infinity`,
+ * `NaN`, trailing commas).
+ * @param {string} text
+ * @returns {unknown}
+ * @exports
+ * @ai.hint pure
+ */
+export function parseJson5(text) {
+    return parseJSON5(text, null, {
+        parseNumber: parseJson5Number,
+        onDuplicateKey: ({ newValue }) => newValue,
+    });
+}
+
+/**
+ * Write a value as JSON5, keeping BigInt and LosslessNumber as themselves.
+ * @param {unknown} value
+ * @param {{ space?: number|string|null, quote?: string }} [options]
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function stringifyJson5(value, { space = 2, quote = null } = {}) {
+    return stringifyJSON5(value, {
+        space,
+        ...(typeof quote === 'string' && quote ? { quote } : {}),
+    });
+}
 
 /**
  * The formats of the house, from the strictest to the loosest.
@@ -56,8 +143,17 @@ import { encode as toonEncode, decode as toonDecode } from '@toon-format/toon';
  * @ai.hint pure
  */
 export const FORMATS = Object.freeze([
-    { name: 'json', parse: (text) => JSONParse(text) },
-    { name: 'json5', parse: (text) => JSON5.parse(text) },
+    {
+        name: 'json',
+        parse: (text) => parseLosslessJson(text, null, {
+            parseNumber: parseJsonNumber,
+            onDuplicateKey: ({ newValue }) => newValue,
+        }),
+    },
+    {
+        name: 'json5',
+        parse: (text) => parseJson5(text),
+    },
     { name: 'json6', parse: (text) => JSON6.parse(text) },
     { name: 'jsox', parse: (text) => JSOX.parse(text) },
     { name: 'toon', parse: (text) => toonDecode(text) },
@@ -67,18 +163,42 @@ export const FORMATS = Object.freeze([
 /**
  * Whether a value holds a BigInt anywhere inside it.
  *
- * JSON5, JSON6, YAML and TOON cannot keep a BigInt: they either drop the field or turn the
- * number into a float and lose precision. Only JSON (through `json-with-bigint`) and JSOX
- * transport BigInt as itself.
+ * JSON6, YAML and TOON cannot keep a BigInt: they either drop the field or turn the
+ * number into a float and lose precision. JSON and JSON5 (through `lossless-json5`) and
+ * JSOX transport BigInt as itself.
  * @param {unknown} value
  * @returns {boolean}
  * @exports
  * @ai.hint pure
  */
 export function holdsBigInt(value) {
+    return holdsValue(value, (item) => typeof item === 'bigint');
+}
+
+/**
+ * Whether a value holds a `LosslessNumber` (a number that no `number` can keep).
+ *
+ * Only JSON and JSON5 (through `lossless-json5`) keep such a value as itself.
+ * @param {unknown} value
+ * @returns {boolean}
+ * @exports
+ * @ai.hint pure
+ */
+export function holdsLosslessNumber(value) {
+    return holdsValue(value, (item) => isLosslessNumber(item));
+}
+
+/**
+ * Walk a value, including arrays, maps, sets and plain objects, looking for one kind of leaf.
+ * @param {unknown} value
+ * @param {(item: unknown) => boolean} predicate
+ * @returns {boolean}
+ * @ai.hint pure
+ */
+function holdsValue(value, predicate) {
     const seen = new Set();
     const visit = (item) => {
-        if (typeof item === 'bigint') return true;
+        if (predicate(item)) return true;
         if (!item || typeof item !== 'object' || seen.has(item)) return false;
         seen.add(item);
         if (Array.isArray(item)) return item.some(visit);
@@ -90,7 +210,10 @@ export function holdsBigInt(value) {
 }
 
 /** The writers that keep BigInt as itself. */
-const BIGINT_FORMATS = new Set(['json', 'jsox']);
+const BIGINT_FORMATS = new Set(['json', 'json5', 'jsox']);
+
+/** The writers that keep a LosslessNumber as itself. */
+const LOSSLESS_FORMATS = new Set(['json', 'json5']);
 
 /**
  * The formats that can write.
@@ -104,11 +227,11 @@ const BIGINT_FORMATS = new Set(['json', 'jsox']);
  */
 export const WRITERS = Object.freeze([
     { name: 'toon', encode: (value) => toonEncode(value) },
-    { name: 'json5', encode: (value) => JSON5.stringify(value, null, 2) },
+    { name: 'json5', encode: (value) => stringifyJson5(value, { space: 2 }) },
     { name: 'json6', encode: (value) => JSON6.stringify(value, null, 2) },
     { name: 'jsox', encode: (value) => JSOX.stringify(value, null, 2) },
     { name: 'yaml', encode: (value) => YAML.stringify(value) },
-    { name: 'json', encode: (value) => JSONStringify(value, null, 2) },
+    { name: 'json', encode: (value) => stringifyLosslessJson(value, null, 2) },
 ]);
 
 /**
@@ -258,12 +381,22 @@ export function encodeData(value, format = 'json') {
     if (!writer) {
         return { ok: false, text: '', format: null, error: `The house does not write ${name}.` };
     }
-    if (holdsBigInt(value) && !BIGINT_FORMATS.has(name)) {
+    const bigInt = holdsBigInt(value);
+    const lossless = holdsLosslessNumber(value);
+    if (lossless && !LOSSLESS_FORMATS.has(name)) {
         return {
             ok: false,
             text: '',
             format: name,
-            error: `The format ${name} cannot keep BigInt values as themselves; use json or jsox.`,
+            error: `The format ${name} cannot keep lossless numbers as themselves; use json or json5.`,
+        };
+    }
+    if (bigInt && !BIGINT_FORMATS.has(name)) {
+        return {
+            ok: false,
+            text: '',
+            format: name,
+            error: `The format ${name} cannot keep BigInt values as themselves; use json, json5 or jsox.`,
         };
     }
     try {
@@ -409,10 +542,15 @@ export function depthOf(value, level = 0) {
  */
 export function bestFormat(value, { threshold = 0.8 } = {}) {
     const bigInt = holdsBigInt(value);
+    const lossless = holdsLosslessNumber(value);
     const sizes = {};
     for (const writer of WRITERS) {
         try {
-            if (bigInt && !BIGINT_FORMATS.has(writer.name)) {
+            if ((bigInt || lossless) && !BIGINT_FORMATS.has(writer.name)) {
+                sizes[writer.name] = Number.POSITIVE_INFINITY;
+                continue;
+            }
+            if (lossless && !LOSSLESS_FORMATS.has(writer.name)) {
                 sizes[writer.name] = Number.POSITIVE_INFINITY;
                 continue;
             }
@@ -420,6 +558,13 @@ export function bestFormat(value, { threshold = 0.8 } = {}) {
         } catch {
             sizes[writer.name] = Number.POSITIVE_INFINITY;
         }
+    }
+    if (lossless) {
+        return {
+            format: 'json',
+            reason: 'The data holds numbers that only lossless JSON keeps exactly.',
+            size: sizes,
+        };
     }
     if (bigInt) {
         // JSON with BigInt keeps the large integers as BigInt; it is the format every host

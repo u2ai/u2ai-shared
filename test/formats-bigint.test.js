@@ -1,20 +1,22 @@
 /**
  * @file test/formats-bigint.test.js
  * @module test/formats-bigint
- * @purpose JSON with BigInt: the house keeps large integers as BigInt instead of losing
- *          them, and refuses the formats that cannot keep them.
- * @depends node:test, node:assert, formats/formats, formats/model-format
- * @ai.tags test, formats, json, bigint
+ * @purpose Lossless JSON: the house keeps large integers as BigInt, numbers that no float
+ *          can hold as LosslessNumber, and refuses the formats that cannot keep them.
+ * @depends node:test, node:assert, lossless-json5, formats/formats, formats/model-format
+ * @ai.tags test, formats, json, bigint, lossless
  */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isLosslessNumber } from 'lossless-json5';
 
 import {
     parseData,
     encodeData,
     bestFormat,
     holdsBigInt,
+    holdsLosslessNumber,
     formatOf,
 } from '../src/formats/formats.js';
 import { encodeForModel, parseFromModel, formatHint } from '../src/formats/model-format.js';
@@ -42,18 +44,53 @@ test('JSON writes BigInt as a plain JSON integer and reads it back as BigInt', (
     assert.equal(back.value.nested.negative, data.nested.negative);
 });
 
-test('only JSON and JSOX keep BigInt; the other writers refuse it', () => {
+test('JSON and JSON5 keep BigInt; the other writers refuse it', () => {
     const data = { id: 9007199254740993n };
     assert.equal(holdsBigInt(data), true);
     assert.equal(holdsBigInt({ id: 42 }), false);
-    for (const format of ['json5', 'json6', 'yaml', 'toon']) {
+    for (const format of ['json6', 'yaml', 'toon']) {
         const encoded = encodeData(data, format);
         assert.equal(encoded.ok, false, `the format ${format} must not silently lose BigInt`);
         assert.match(encoded.error, /BigInt/);
     }
-    const jsox = encodeData(data, 'jsox');
-    assert.equal(jsox.ok, true);
-    assert.equal(parseData(jsox.text).value.id, data.id);
+    for (const format of ['json', 'json5', 'jsox']) {
+        const encoded = encodeData(data, format);
+        assert.equal(encoded.ok, true, encoded.error ?? '');
+        assert.equal(parseData(encoded.text).value.id, data.id);
+    }
+});
+
+test('JSON5 parses losslessly: comments, hex, loose numbers and big values', () => {
+    const parsed = parseData(`{
+        // a comment
+        hex: 0xdecaf,
+        leading: .5,
+        trailing: 5.,
+        positive: +1,
+        big: 9123372036854000123,
+        precise: 0.1234567890123456789,
+        special: [Infinity, -Infinity, NaN],
+        single: 'x',
+        comma: [1, 2,],
+    }`);
+    assert.equal(parsed.ok, true, parsed.error ?? '');
+    assert.equal(parsed.format, 'json5');
+    assert.equal(parsed.value.hex, 0xdecaf);
+    assert.equal(parsed.value.leading, 0.5);
+    assert.equal(parsed.value.trailing, 5);
+    assert.equal(parsed.value.positive, 1);
+    assert.equal(parsed.value.big, 9123372036854000123n);
+    assert.equal(isLosslessNumber(parsed.value.precise), true);
+    assert.equal(parsed.value.precise.toString(), '0.1234567890123456789');
+    assert.deepEqual(parsed.value.special, [Infinity, -Infinity, NaN]);
+    assert.equal(parsed.value.single, 'x');
+    assert.deepEqual(parsed.value.comma, [1, 2]);
+    const encoded = encodeData(parsed.value, 'json5');
+    assert.equal(encoded.ok, true, encoded.error ?? '');
+    const back = parseData(encoded.text);
+    assert.equal(back.ok, true, back.error ?? '');
+    assert.equal(back.value.big, parsed.value.big);
+    assert.equal(back.value.precise.toString(), parsed.value.precise.toString());
 });
 
 test('the model format chooses JSON with BigInt and round-trips the value', () => {
@@ -76,4 +113,39 @@ test('the Code Mode formats library uses JSON with BigInt too', () => {
     assert.equal(parsed.error, null);
     assert.equal(parsed.format, 'json');
     assert.equal(parsed.value.id, 9007199254740993n);
+});
+
+test('JSON keeps numbers that no float can hold as LosslessNumber', () => {
+    const parsed = parseData('{"small":2.3,"precise":0.1234567890123456789,"huge":2.3e+500}');
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.value.small, 2.3);
+    assert.equal(isLosslessNumber(parsed.value.precise), true);
+    assert.equal(parsed.value.precise.toString(), '0.1234567890123456789');
+    assert.equal(isLosslessNumber(parsed.value.huge), true);
+    assert.equal(holdsLosslessNumber(parsed.value), true);
+    assert.equal(holdsBigInt(parsed.value), false);
+    const encoded = encodeData(parsed.value, 'json');
+    assert.equal(encoded.ok, true, encoded.error ?? '');
+    assert.match(encoded.text, /0\.1234567890123456789/);
+    assert.match(encoded.text, /2\.3e\+500/);
+    const back = parseData(encoded.text);
+    assert.equal(back.value.precise.toString(), '0.1234567890123456789');
+    assert.equal(back.value.huge.toString(), '2.3e+500');
+});
+
+test('only JSON and JSON5 keep a LosslessNumber; the other writers refuse it', () => {
+    const data = parseData('{"precise":0.1234567890123456789}').value;
+    for (const format of ['json6', 'jsox', 'yaml', 'toon']) {
+        const encoded = encodeData(data, format);
+        assert.equal(encoded.ok, false, `the format ${format} must not silently lose a LosslessNumber`);
+        assert.match(encoded.error, /lossless/i);
+    }
+    const json5 = encodeData(data, 'json5');
+    assert.equal(json5.ok, true, json5.error ?? '');
+    const back = parseData(json5.text);
+    assert.equal(back.ok, true);
+    assert.equal(back.value.precise.toString(), '0.1234567890123456789');
+    const best = bestFormat(data);
+    assert.equal(best.format, 'json');
+    assert.match(best.reason, /lossless/i);
 });
