@@ -22,7 +22,8 @@
  * @depends model/profiles
  * @usedBy model/trust, roles/index, openai/fallback, config/validate
  * @exports FAMILY_PREFIX, GROUP_PREFIX, familyName, groupName, familyModels, groupMembers,
- *          resolveModelRef, familyLadder, groupLadder, rankPath, familyOf
+ *          resolveModelRef, familyLadder, groupLadder, rankPath, familyOf,
+ *          bareModelName, modelNameVariants
  * @ai.tags model, families, groups
  * @ai.hint pure
  */
@@ -220,6 +221,62 @@ export function rankPath(value) {
     if (!Array.isArray(value)) return null;
     const list = value.filter((item) => Number.isSafeInteger(item) && item >= 0);
     return list.length ? list : null;
+}
+
+/**
+ * The bare name of a model: the id without the vendor prefix (`openai/gpt-6.2-sol` →
+ * `gpt-6.2-sol`).
+ * @param {string|null|undefined} model
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function bareModelName(model) {
+    const text = String(model ?? '').trim();
+    const cut = text.indexOf('/');
+    return cut >= 0 ? text.slice(cut + 1) : text;
+}
+
+/**
+ * The names of one model a host may know it by.
+ *
+ * The house names the models with the vendor prefix (`openai/gpt-6.1-terra`), while a
+ * gateway like EpicAI serves the GPT family under the bare name (`gpt-6.1-terra`) and
+ * others under the prefixed name. The first variant is the requested one; the second is
+ * its counterpart: the bare name of a prefixed model, or the prefixed name of a bare
+ * model found in the families and groups of the config.
+ * @param {string|null|undefined} model
+ * @param {object|null} [config]
+ * @returns {string[]}
+ * @exports
+ * @ai.hint pure
+ */
+export function modelNameVariants(model, config = null) {
+    const wanted = String(model ?? '').trim();
+    if (!wanted) return [];
+    const variants = [wanted];
+    if (wanted.includes('/')) {
+        const bare = bareModelName(wanted);
+        if (bare && !variants.includes(bare)) variants.push(bare);
+        return variants;
+    }
+    const candidates = [];
+    for (const list of Object.values(config?.modelFamilies ?? {})) {
+        if (Array.isArray(list)) candidates.push(...list);
+    }
+    for (const list of Object.values(config?.modelGroups ?? {})) {
+        if (!Array.isArray(list)) continue;
+        for (const item of list) candidates.push(typeof item === 'string' ? item : item?.model);
+    }
+    for (const candidate of candidates) {
+        const text = String(candidate ?? '').trim();
+        if (!text.includes('/')) continue;
+        if (bareModelName(text) === wanted && !variants.includes(text)) {
+            variants.push(text);
+            break;
+        }
+    }
+    return variants;
 }
 
 /**

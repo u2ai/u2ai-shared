@@ -33,7 +33,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ApiError, outOfCredit } from './errors.js';
+import { ApiError, isModelRefusal, outOfCredit } from './errors.js';
 import { apiErrorFrom, normalizeBaseURL, normalizeHeaders, readBody, retryDelayMs } from './http.js';
 import { createTransport } from './fetch.js';
 import { buildResponsesBody, createStreamReducer } from './responses.js';
@@ -50,7 +50,7 @@ import {
 import { parseSSE } from './sse.js';
 import { createApiLogger, redactBody } from './log.js';
 import { DECISIONS_PATH } from './decision.js';
-import { resolveModelRef } from '../model/refs.js';
+import { modelNameVariants, resolveModelRef } from '../model/refs.js';
 import { getModelProfile } from '../model/profiles.js';
 import { looksLikeFormatRefusal, sanitizeRequestInput } from '../media/data-urls.js';
 
@@ -292,6 +292,9 @@ export async function createClient({
     // A gateway that answers 200 and fails the response with "Unknown parameter: 'x'" would
     // otherwise pay the same refused request on every turn of the run.
     const refused = { responses: new Set(), chat: new Set() };
+    // The style of the model name a host takes (`openai/gpt-6.1-terra` vs `gpt-6.1-terra`):
+    // learned from the first refusal, remembered for the next requests of this client.
+    const modelStyles = new Map();
     const withoutRefused = (route, value) => {
         const names = [...refused[route]];
         if (!names.length || !isRecord(value)) return value;
@@ -499,6 +502,7 @@ export async function createClient({
         // A host that says "I do not serve this route" was not asked: the route itself is
         // missing, and the caller may answer it another way.
         let skippedForRoute = false;
+        const requestedModel = textOf(model).trim() || (isRecord(body) ? textOf(body.model).trim() : '');
         try {
             for (const backend of chain) {
                 if (supports && backend.supports?.[supports] === false) {
@@ -507,39 +511,63 @@ export async function createClient({
                     skippedForRoute = true;
                     continue;
                 }
-                const attemptStarted = Date.now();
-                try {
-                    const answer = await callBackend(backend, path, {
-                        method, body, rawBody, contentType, signal: callSignal, stream,
-                        onEvent: onStreamEvent, model, raw, headers: extraHeaders,
-                    });
-                    record.attempts.push({ backend: backend.baseURL, ok: true, durationMs: Date.now() - attemptStarted });
-                    record.response = redactBody(answer);
-                    record.durationMs = Date.now() - waitStarted;
-                    await writeRecord(record);
-                    return answer;
-                } catch (error) {
-                    lastError = error;
-                    const status = error?.status;
-                    announce({ type: 'request.error', backend: backend.baseURL, status: status ?? null, error: error.message });
-                    record.attempts.push({
-                        backend: backend.baseURL,
-                        ok: false,
-                        status: status ?? null,
-                        error: error.message,
-                        durationMs: Date.now() - attemptStarted,
-                    });
-                    if (error?.name === 'AbortError' || error?.code === 'ABORTED') throw error;
-                    // A host without the route is not a host to retry: the caller picks another transport.
-                    if (supports === 'responses' && responsesRouteUnsupported(error)) break;
-                    // Отказ запроса (400, 403) на одном хосте — отказ на всех: следующий хост
-                    // откажет так же, и прогон молчал бы, перебирая хосты по кругу.
-                    if (REFUSED_STATUS.has(status)) {
-                        announce({ type: 'request.refused', backend: backend.baseURL, status, error: error.message });
-                        break;
-                    }
-                    // Otherwise the next backend gets the request.
+                // **The name of the model on this host.** The house names the prefixed id
+                // (`openai/gpt-6.1-terra`); a gateway may serve the bare name (`gpt-6.1-terra`)
+                // while another serves the prefixed one. The variants are tried on the same
+                // host: a refusal of the model must not cost the whole request.
+                const variants = modelNameVariants(requestedModel, config);
+                const names = variants.length ? variants : [requestedModel];
+                const styleKey = `${backend.baseURL}\n${requestedModel}`;
+                const known = modelStyles.get(styleKey);
+                if (known && names.includes(known)) {
+                    names.splice(names.indexOf(known), 1);
+                    names.unshift(known);
                 }
+                for (const variant of names) {
+                    const backendBody = requestedModel && variant && variant !== requestedModel && isRecord(body)
+                        && typeof body.model === 'string'
+                        ? { ...body, model: variant }
+                        : body;
+                    const attemptStarted = Date.now();
+                    try {
+                        const answer = await callBackend(backend, path, {
+                            method, body: backendBody, rawBody, contentType, signal: callSignal, stream,
+                            onEvent: onStreamEvent, model: variant || model, raw, headers: extraHeaders,
+                        });
+                        if (requestedModel && variant) modelStyles.set(styleKey, variant);
+                        record.attempts.push({
+                            backend: backend.baseURL,
+                            model: variant || null,
+                            ok: true,
+                            durationMs: Date.now() - attemptStarted,
+                        });
+                        record.response = redactBody(answer);
+                        record.durationMs = Date.now() - waitStarted;
+                        await writeRecord(record);
+                        return answer;
+                    } catch (error) {
+                        lastError = error;
+                        const status = error?.status;
+                        announce({ type: 'request.error', backend: backend.baseURL, status: status ?? null, error: error.message });
+                        record.attempts.push({
+                            backend: backend.baseURL,
+                            model: variant || null,
+                            ok: false,
+                            status: status ?? null,
+                            error: error.message,
+                            durationMs: Date.now() - attemptStarted,
+                        });
+                        if (error?.name === 'AbortError' || error?.code === 'ABORTED') throw error;
+                        // Only a refusal of the model itself asks for another name of it on
+                        // this host; any other refusal moves on to the next host.
+                        if (!isModelRefusal(error) || variant === names[names.length - 1]) {
+                            announce({ type: 'request.fallback', backend: backend.baseURL, status: status ?? null, error: error.message });
+                        }
+                        if (!isModelRefusal(error)) break;
+                    }
+                }
+                // The next host gets the request: a host without the model, without the key
+                // or without the route is a host this request does not use.
             }
         } finally {
             clearInterval(waitTimer);

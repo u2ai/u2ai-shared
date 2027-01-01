@@ -22,6 +22,7 @@
  */
 
 import { familyLadder, groupLadder } from '../model/refs.js';
+import { isModelRefusal } from './errors.js';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const textOf = (value) => (typeof value === 'string' ? value : '');
@@ -80,12 +81,7 @@ export function fallbackChain(config, model) {
  * @ai.hint pure
  */
 export function modelRefusal(error) {
-    if (!error) return false;
-    if (error?.param === 'model') return true;
-    const details = `${textOf(error?.apiCode)} ${textOf(error?.code)} ${textOf(error?.message)}`;
-    if (/model_not_found|model_not_available|invalid_model|unknown_model/i.test(details)) return true;
-    if (/model[^.]{0,60}(is not allowed|not allowed for|does not exist|not found|unavailable|unknown)/i.test(details)) return true;
-    return false;
+    return isModelRefusal(error);
 }
 
 /**

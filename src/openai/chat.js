@@ -12,6 +12,8 @@
  * @ai.hint legacy-0.2
  */
 
+import { ApiError, isModelRefusal } from './errors.js';
+
 /** Route of the Chat Completions transport, relative to the client base URL. */
 export const CHAT_PATH = 'chat/completions';
 
@@ -484,10 +486,10 @@ export function normalizeChatResult(result, { model = null } = {}) {
  * @ai.hint pure
  */
 export function responsesRouteUnsupported(error) {
+    // A missing or refused model is not a missing route: that answer means another model
+    // (or another name of the same model), not another path.
+    if (isModelRefusal(error)) return false;
     const details = `${textOf(error?.apiCode)} ${textOf(error?.code)} ${textOf(error?.message)}`;
-    if (/model_not_found|model_not_available|invalid_model|unknown_model/i.test(details)) return false;
-    if (error?.param === 'model') return false;
-    if (/model.{0,40}(not found|does not exist|unavailable|unknown)/i.test(details)) return false;
     if ([404, 405, 501].includes(error?.status)) return true;
     return error?.status === 400
         && /\/?responses\b/i.test(details)

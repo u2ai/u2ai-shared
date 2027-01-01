@@ -28,7 +28,7 @@ import {
 } from '../src/openai/responses.js';
 import { fallbackChain, fallbackModels, fallbackWorthy, modelRefusal } from '../src/openai/fallback.js';
 import { createClient, requestTimeoutMs, resolveBackends, streamUnsupported } from '../src/openai/client.js';
-import { toChatBody, fromChatCompletion, createChatStreamReducer } from '../src/openai/chat.js';
+import { toChatBody, fromChatCompletion, createChatStreamReducer, responsesRouteUnsupported } from '../src/openai/chat.js';
 import { buildDecisionBody, parseDecisionAnswer } from '../src/openai/decision.js';
 
 const SCHEMA = {
@@ -421,10 +421,140 @@ test('the chain of the models is the list of the model and then its fallbacks', 
 test('a refusal of the model is worth another model, a refusal of the request is not', () => {
     assert.equal(modelRefusal({ param: 'model' }), true);
     assert.equal(modelRefusal({ apiCode: 'model_not_found' }), true);
+    // A gateway may name the missing model only in Russian.
+    assert.equal(modelRefusal({ status: 404, message: 'Запрошенная модель не найдена. Список: GET /v1/models' }), true);
+    assert.equal(modelRefusal({ status: 404, message: 'Модель gpt-6 не найдена' }), true);
+    assert.equal(modelRefusal({ status: 404, message: 'Страница не найдена' }), false);
     assert.equal(modelRefusal({ status: 400, message: 'the request is wrong' }), false);
     assert.equal(fallbackWorthy({ status: 500 }), true);
     assert.equal(fallbackWorthy({ status: 401 }), false);
     assert.equal(fallbackWorthy({ code: 'ABORTED' }), false);
+});
+
+test('a model is tried under its bare name on a host that refuses the prefixed one', async () => {
+    const original = globalThis.fetch;
+    const calls = [];
+    const bodyOf = (payload) => (async function* () { yield Buffer.from(JSON.stringify(payload)); })();
+    const ok = {
+        id: 'resp_1', status: 'completed', model: 'gpt-6.1-terra',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'bare ok' }] }],
+    };
+    globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url: String(url), model: body.model });
+        if (String(url).includes('epic.test') && body.model === 'openai/gpt-6.1-terra') {
+            return {
+                status: 404,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                body: bodyOf({
+                    error: {
+                        message: 'Запрошенная модель не найдена. Список: GET /v1/models',
+                        type: 'invalid_request_error',
+                        param: 'model',
+                        code: 'model_not_found',
+                    },
+                }),
+            };
+        }
+        return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            body: bodyOf(ok),
+        };
+    };
+    try {
+        const client = await createClient({
+            config: {
+                model: 'openai/gpt-6.1-terra',
+                baseURL: 'https://epic.test/v1',
+                apiKey: 'e',
+                retries: 0,
+                limits: { requestRetries: 0 },
+                backends: [
+                    { baseURL: 'https://epic.test/v1', apiKey: 'e' },
+                    { baseURL: 'https://router.test/v1', apiKey: 'r' },
+                ],
+                modelFamilies: { gpt: ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol'] },
+            },
+            env: {},
+        });
+        const first = await client.responses.create({ model: 'openai/gpt-6.1-terra', input: 'hi' });
+        assert.equal(parseResponse(first).text, 'bare ok');
+        // The bare name was learned: the next call does not pay for the refusal again.
+        await client.responses.create({ model: 'openai/gpt-6.1-terra', input: 'again' });
+    } finally {
+        globalThis.fetch = original;
+    }
+    assert.deepEqual(calls.map((call) => call.model), [
+        'openai/gpt-6.1-terra', 'gpt-6.1-terra',
+        'gpt-6.1-terra',
+    ]);
+    assert.ok(calls.every((call) => call.url.includes('epic.test')));
+});
+
+test('a model that the first host does not know moves to the next host', async () => {
+    const original = globalThis.fetch;
+    const calls = [];
+    const bodyOf = (payload) => (async function* () { yield Buffer.from(JSON.stringify(payload)); })();
+    globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url: String(url), model: body.model });
+        if (String(url).includes('epic.test')) {
+            return {
+                status: 404,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                body: bodyOf({
+                    error: {
+                        message: 'Запрошенная модель не найдена',
+                        type: 'invalid_request_error',
+                        param: 'model',
+                        code: 'model_not_found',
+                    },
+                }),
+            };
+        }
+        return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            body: bodyOf({
+                id: 'resp_2', status: 'completed', model: 'openai/gpt-6.1-terra',
+                output: [{ type: 'message', content: [{ type: 'output_text', text: 'router ok' }] }],
+            }),
+        };
+    };
+    try {
+        const client = await createClient({
+            config: {
+                model: 'openai/gpt-6.1-terra',
+                baseURL: 'https://epic.test/v1',
+                apiKey: 'e',
+                retries: 0,
+                limits: { requestRetries: 0 },
+                backends: [
+                    { baseURL: 'https://epic.test/v1', apiKey: 'e' },
+                    { baseURL: 'https://router.test/v1', apiKey: 'r' },
+                ],
+                modelFamilies: { gpt: ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol'] },
+            },
+            env: {},
+        });
+        const answer = await client.responses.create({ model: 'openai/gpt-6.1-terra', input: 'hi' });
+        assert.equal(parseResponse(answer).text, 'router ok');
+    } finally {
+        globalThis.fetch = original;
+    }
+    assert.deepEqual(calls.map((call) => call.model), [
+        'openai/gpt-6.1-terra', 'gpt-6.1-terra', 'openai/gpt-6.1-terra',
+    ]);
+    assert.ok(calls.at(-1).url.includes('router.test'));
+});
+
+test('a Russian refusal of the model is not a missing route', () => {
+    assert.equal(
+        responsesRouteUnsupported({ status: 404, message: 'Запрошенная модель не найдена' }),
+        false,
+    );
+    assert.equal(responsesRouteUnsupported({ status: 404, message: 'Route not found' }), true);
 });
 
 test('the backends of a route are the list of the config', () => {

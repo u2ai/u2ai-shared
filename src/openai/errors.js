@@ -14,7 +14,7 @@
  *
  * @depends none
  * @usedBy openai/client, openai/responses, openai/chat, openai/sse, openai/http
- * @exports ApiError, isAbortError, bodyStatus, outOfCredit
+ * @exports ApiError, isAbortError, bodyStatus, outOfCredit, isModelRefusal
  * @ai.tags openai, errors
  * @ai.hint pure
  */
@@ -92,6 +92,37 @@ export function bodyStatus(answer) {
         if (Number.isInteger(value) && value >= 100 && value <= 599) return value;
     }
     return null;
+}
+
+/**
+ * Whether the error refuses the model itself (missing, unknown, not allowed for the key).
+ *
+ * The gateways name the same refusal in different words: the code and the field are the
+ * strongest sign (`model_not_found`, `param: "model"`), but a gateway may only give the
+ * text — in English or in Russian ("Запрошенная модель не найдена").
+ * @param {Error & { status?: number, code?: string, apiCode?: string, param?: string }} error
+ * @returns {boolean}
+ * @exports
+ * @ai.hint pure
+ */
+export function isModelRefusal(error) {
+    if (!error) return false;
+    if (error?.param === 'model') return true;
+    const apiCode = String(error?.apiCode ?? '');
+    const code = String(error?.code ?? '');
+    const message = String(error?.message ?? '');
+    const details = `${apiCode} ${code} ${message}`;
+    if (/model_not_found|model_not_available|invalid_model|unknown_model|model_unavailable|unsupported_model/i.test(details)) {
+        return true;
+    }
+    if (/model[^.]{0,80}(?:is\s+not\s+allowed|not\s+allowed\s+for|does\s+not\s+exist|not\s+found|unavailable|unknown|not\s+available|not\s+supported|is\s+unavailable)/i.test(details)) {
+        return true;
+    }
+    if (/(?:модел\S*|неизвестн\S*|неподдержива\S*)\s*[^.]{0,80}(?:не\s+найден|не\s+существ|недоступ|не\s+поддерж|неизвест|не\s+разреш|не\s+обслуж)/i.test(message)) {
+        return true;
+    }
+    if (/не\s+найден\S*\s+модел/i.test(message)) return true;
+    return false;
 }
 
 /**
