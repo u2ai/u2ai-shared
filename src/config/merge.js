@@ -2,18 +2,50 @@
  * @file src/config/merge.js
  * @module config/merge
  * @purpose Deep merge of configuration sources and the record test every normalizer needs.
- * @exports isRecord, deepMerge, getPath, setPath
+ * @depends lossless-json5
+ * @exports isRecord, cloneConfig, deepMerge, getPath, setPath
  * @ai.tags config, merge
  * @ai.hint pure
  */
 
+import { LosslessNumber, isLosslessNumber } from 'lossless-json5';
+
 /**
- * True for a plain object: not null, not an array.
+ * True for a plain object: not null, not an array, and not a lossless number.
  * @param {unknown} value
  * @returns {boolean}
  */
 export function isRecord(value) {
-    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !isLosslessNumber(value);
+}
+
+/**
+ * Clone one configuration value without losing a `LosslessNumber`: structuredClone would
+ * turn the class instance into a plain record of its fields.
+ * @param {unknown} value
+ * @returns {unknown}
+ * @ai.hint pure
+ */
+function cloneValue(value) {
+    if (isLosslessNumber(value)) return new LosslessNumber(value.value);
+    if (Array.isArray(value)) return value.map(cloneValue);
+    if (isRecord(value)) {
+        const out = {};
+        for (const [key, item] of Object.entries(value)) out[key] = cloneValue(item);
+        return out;
+    }
+    return structuredClone(value);
+}
+
+/**
+ * Clone a configuration tree, keeping `LosslessNumber` values as themselves.
+ * @param {unknown} value
+ * @returns {unknown}
+ * @exports
+ * @ai.hint pure
+ */
+export function cloneConfig(value) {
+    return cloneValue(value);
 }
 
 /**
@@ -26,10 +58,10 @@ export function isRecord(value) {
  */
 export function deepMerge(base, extra) {
     if (!isRecord(extra)) return isRecord(base) ? { ...base } : base;
-    if (!isRecord(base)) return structuredClone(extra);
+    if (!isRecord(base)) return cloneValue(extra);
     const out = { ...base };
     for (const [key, value] of Object.entries(extra)) {
-        out[key] = isRecord(value) && isRecord(base[key]) ? deepMerge(base[key], value) : structuredClone(value);
+        out[key] = isRecord(value) && isRecord(base[key]) ? deepMerge(base[key], value) : cloneValue(value);
     }
     return out;
 }

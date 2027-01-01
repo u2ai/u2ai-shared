@@ -28,7 +28,7 @@
  *
  * @depends lossless-json5, json-6, jsox, yaml, @toon-format/toon
  * @usedBy util/text, openai/responses, agent/tools
- * @exports FORMATS, holdsBigInt, holdsLosslessNumber, parseJson5, stringifyJson5, parseData, encodeData, bestFormat, detectFormat, formatOf
+ * @exports FORMATS, holdsBigInt, holdsLosslessNumber, parseJson5, stringifyJson, stringifyJson5, parseData, encodeData, bestFormat, detectFormat, formatOf
  * @ai.tags house, formats, parse, encode
  * @ai.hint pure
  * @changed 2026-11-29 Универсальный парсер дома: JSON, JSON5, JSON6, JSOX, TOON, YAML.
@@ -111,6 +111,18 @@ export function parseJson5(text) {
         parseNumber: parseJson5Number,
         onDuplicateKey: ({ newValue }) => newValue,
     });
+}
+
+/**
+ * Write a value as strict JSON, keeping BigInt and LosslessNumber as themselves.
+ * @param {unknown} value
+ * @param {{ space?: number|string|null }} [options]
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function stringifyJson(value, { space = 2 } = {}) {
+    return stringifyLosslessJson(value, null, space);
 }
 
 /**
@@ -231,7 +243,7 @@ export const WRITERS = Object.freeze([
     { name: 'json6', encode: (value) => JSON6.stringify(value, null, 2) },
     { name: 'jsox', encode: (value) => JSOX.stringify(value, null, 2) },
     { name: 'yaml', encode: (value) => YAML.stringify(value) },
-    { name: 'json', encode: (value) => stringifyLosslessJson(value, null, 2) },
+    { name: 'json', encode: (value) => stringifyJson(value, { space: 2 }) },
 ]);
 
 /**

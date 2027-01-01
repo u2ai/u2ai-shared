@@ -13,6 +13,8 @@ import { isLosslessNumber } from 'lossless-json5';
 
 import {
     parseData,
+    parseJson5,
+    stringifyJson,
     encodeData,
     bestFormat,
     holdsBigInt,
@@ -21,6 +23,7 @@ import {
 } from '../src/formats/formats.js';
 import { encodeForModel, parseFromModel, formatHint } from '../src/formats/model-format.js';
 import { formatParse, formatEncode } from '../src/code/code-formats.js';
+import { deepMerge, isRecord, cloneConfig } from '../src/config/merge.js';
 
 test('JSON keeps a big integer as BigInt', () => {
     const parsed = parseData('{"id":9007199254740993,"small":42}');
@@ -148,4 +151,23 @@ test('only JSON and JSON5 keep a LosslessNumber; the other writers refuse it', (
     const best = bestFormat(data);
     assert.equal(best.format, 'json');
     assert.match(best.reason, /lossless/i);
+});
+
+test('a lossless number survives the merge of config sources and config write', () => {
+    const parsed = parseJson5(`{ limits: { big: 9007199254740993, precise: 0.1234567890123456789 } }`);
+    assert.equal(isRecord(parsed.limits.precise), false);
+    const merged = deepMerge({ limits: { small: 1 } }, parsed);
+    assert.equal(merged.limits.small, 1);
+    assert.equal(merged.limits.big, 9007199254740993n);
+    assert.equal(isLosslessNumber(merged.limits.precise), true);
+    assert.equal(merged.limits.precise.toString(), '0.1234567890123456789');
+    const text = stringifyJson(merged, { space: 2 });
+    assert.match(text, /9007199254740993/);
+    assert.match(text, /0\.1234567890123456789/);
+    const back = parseJson5(text);
+    assert.equal(back.limits.big, 9007199254740993n);
+    assert.equal(back.limits.precise.toString(), '0.1234567890123456789');
+    const copy = cloneConfig(merged);
+    assert.equal(isLosslessNumber(copy.limits.precise), true);
+    assert.equal(copy.limits.precise.toString(), '0.1234567890123456789');
 });
