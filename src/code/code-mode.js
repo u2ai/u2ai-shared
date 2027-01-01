@@ -814,6 +814,54 @@ function runMoonBuild(binary, args, cwd, env) {
 }
 
 /**
+ * The error of the MoonBit toolchain when its working directory lies on a volume the
+ * runtime cannot canonicalize.
+ *
+ * The RAM disk of the house (`R:`) is one such volume: `TEMP` points at it, the module is
+ * created there, and `moon build` fails with `os error 1005` before it reads a line of the
+ * program. Such a failure is not a syntax error of the program: the build is tried again
+ * in the next directory.
+ * @param {unknown} text
+ * @returns {boolean}
+ * @ai.hint pure
+ */
+function isMoonBitVolumeError(text) {
+    return /failed to resolve current directory|volume does not contain a recognized file system|os error 1005/i
+        .test(String(text ?? ''));
+}
+
+/**
+ * The directories where the temporary MoonBit module may live.
+ *
+ * The temporary directory of the process comes first; on Windows the usual user and
+ * system temp directories follow, so a RAM disk or another unusual volume does not stop
+ * the compiler. Only directories that exist are returned.
+ * @returns {string[]}
+ * @ai.hint pure
+ */
+function moonBitTempBases() {
+    const bases = [os.tmpdir()];
+    if (process.platform === 'win32') {
+        const local = process.env.LOCALAPPDATA
+            || (os.homedir() ? path.join(os.homedir(), 'AppData', 'Local') : null);
+        if (local) bases.push(path.join(local, 'Temp'));
+        const systemRoot = process.env.SystemRoot || process.env.windir;
+        if (systemRoot) bases.push(path.join(systemRoot, 'Temp'));
+        if (os.homedir()) bases.push(os.homedir());
+    }
+    const seen = new Set();
+    const out = [];
+    for (const base of bases) {
+        if (!base) continue;
+        const resolved = path.resolve(base);
+        if (seen.has(resolved)) continue;
+        seen.add(resolved);
+        if (fs.existsSync(resolved)) out.push(resolved);
+    }
+    return out;
+}
+
+/**
  * Compile a MoonBit program to JavaScript on the host side.
  *
  * The compiler runs in a temporary module of its own, and the generated JavaScript is
@@ -829,38 +877,52 @@ async function compileMoonBitProgram(source) {
         const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
         env[key] = `${dir}${path.delimiter}${env[key] ?? ''}`;
     }
-    const root = await mkdtemp(path.join(os.tmpdir(), 'u2ai-moonbit-'));
-    try {
-        await writeFile(
-            path.join(root, 'moon.mod'),
-            'name = "codemode/program"\nversion = "0.1.0"\npreferred_target = "js"\n',
-            'utf8',
-        );
-        const pkg = path.join(root, 'cmd', 'main');
-        await mkdir(pkg, { recursive: true });
-        await writeFile(path.join(pkg, 'moon.pkg'), MOONBIT_PKG, 'utf8');
-        await writeFile(path.join(pkg, 'main.mbt'), MOONBIT_PRELUDE, 'utf8');
-        await writeFile(path.join(pkg, 'program.mbt'), moonBitProgramSource(source), 'utf8');
-        const built = await runMoonBuild(binary, ['build', '--target', 'js'], root, env);
-        if (!built.ok) {
-            if (built.code === 'ENOENT' || /ENOENT/.test(built.message)) {
+    const bases = moonBitTempBases();
+    if (!bases.length) bases.push(os.tmpdir());
+    let volumeError = null;
+    for (const [index, base] of bases.entries()) {
+        const root = await mkdtemp(path.join(base, 'u2ai-moonbit-'));
+        try {
+            await writeFile(
+                path.join(root, 'moon.mod'),
+                'name = "codemode/program"\nversion = "0.1.0"\npreferred_target = "js"\n',
+                'utf8',
+            );
+            const pkg = path.join(root, 'cmd', 'main');
+            await mkdir(pkg, { recursive: true });
+            await writeFile(path.join(pkg, 'moon.pkg'), MOONBIT_PKG, 'utf8');
+            await writeFile(path.join(pkg, 'main.mbt'), MOONBIT_PRELUDE, 'utf8');
+            await writeFile(path.join(pkg, 'program.mbt'), moonBitProgramSource(source), 'utf8');
+            const built = await runMoonBuild(binary, ['build', '--target', 'js'], root, env);
+            if (!built.ok) {
+                if (built.code === 'ENOENT' || /ENOENT/.test(built.message)) {
+                    throw new CodeModeError(
+                        'The language moonbit needs the moon toolchain, and it is not installed.',
+                        { reason: 'language' },
+                    );
+                }
+                const output = built.output || built.message;
+                if (isMoonBitVolumeError(output) && index < bases.length - 1) {
+                    volumeError = output;
+                    continue;
+                }
                 throw new CodeModeError(
-                    'The language moonbit needs the moon toolchain, and it is not installed.',
-                    { reason: 'language' },
+                    `The MoonBit program is not valid:\n${output}`,
+                    { reason: 'syntax' },
                 );
             }
-            throw new CodeModeError(
-                `The MoonBit program is not valid:\n${built.output || built.message}`,
-                { reason: 'syntax' },
+            return await readFile(
+                path.join(root, '_build', 'js', 'debug', 'build', 'cmd', 'main', 'main.js'),
+                'utf8',
             );
+        } finally {
+            await rm(root, { recursive: true, force: true }).catch(() => {});
         }
-        return await readFile(
-            path.join(root, '_build', 'js', 'debug', 'build', 'cmd', 'main', 'main.js'),
-            'utf8',
-        );
-    } finally {
-        await rm(root, { recursive: true, force: true }).catch(() => {});
     }
+    throw new CodeModeError(
+        `The MoonBit program is not valid:\n${volumeError ?? 'no temporary directory was usable'}`,
+        { reason: 'syntax' },
+    );
 }
 
 /**
