@@ -35,12 +35,13 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { isJxlBytes, jxlInfo, readJxlSize } from './jxl.js';
 
-/** The extensions of the pictures the house reads. */
+/** The extensions of the pictures and the media the house reads. */
 export const MEDIA_EXTENSIONS = Object.freeze([
     '.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.svg', '.ico', '.jxl',
+    '.mp4', '.m4v', '.mov', '.webm', '.mkv',
 ]);
 
-/** The mime type of a picture, by its extension. */
+/** The mime type of a picture or a video, by its extension. */
 export const MIME_BY_EXTENSION = Object.freeze({
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
@@ -52,6 +53,11 @@ export const MIME_BY_EXTENSION = Object.freeze({
     '.svg': 'image/svg+xml',
     '.ico': 'image/x-icon',
     '.jxl': 'image/jxl',
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.webm': 'video/webm',
+    '.mkv': 'video/x-matroska',
 });
 
 /**
@@ -86,11 +92,24 @@ function sniffMime(bytes) {
     if (bytes.length < 12) return null;
     if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
     if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
-    if (bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+    if (bytes.toString('latin1', 0, 4) === 'RIFF') {
+        const brand = bytes.toString('latin1', 8, 12);
+        if (brand === 'WEBP') return 'image/webp';
+        if (brand === 'AVI ') return 'video/x-msvideo';
+    }
     if (bytes.toString('latin1', 0, 6) === 'GIF87a' || bytes.toString('latin1', 0, 6) === 'GIF89a') return 'image/gif';
     if (bytes.toString('latin1', 4, 8) === 'ftyp') {
         const brand = bytes.toString('latin1', 8, 12);
         if (brand === 'avif' || brand === 'avis') return 'image/avif';
+        if (brand === 'qt  ') return 'video/quicktime';
+        if (/^(?:mp4|isom|iso[2-9]|avc1|m4v|M4V|MSNV|3gp)/i.test(brand)) return 'video/mp4';
+    }
+    // EBML: the container of WebM and Matroska. The name of the format lives in the
+    // header of the document (DocType), within the first bytes of the file.
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+        const head = bytes.subarray(0, Math.min(bytes.length, 4096)).toString('latin1').toLowerCase();
+        if (head.includes('webm')) return 'video/webm';
+        return 'video/x-matroska';
     }
     if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
     if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) return 'image/x-icon';

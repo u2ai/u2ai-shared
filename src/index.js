@@ -75,6 +75,7 @@ export * from './media/image-size.js';
 export * from './media/apng.js';
 export * from './media/animation.js';
 export * from './media/code-media.js';
+export * from './media/media-review.js';
 export * from './media/tools.js';
 export * from './utils/child-log.js';
 export * from './utils/optional.js';

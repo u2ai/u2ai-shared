@@ -38,6 +38,7 @@ import {
 import { PIXEL_NAMES, PIXEL_FUNCTIONS } from './code-pixels.js';
 import { COLOR_NAMES, COLOR_FUNCTIONS } from './code-colors.js';
 import { FORMAT_NAMES, formatParse, formatEncode, formatDetect, formatBest, formatShape } from './code-formats.js';
+import { MEDIA_NAMES, MEDIA_FUNCTIONS } from '../media/code-media.js';
 
 /**
  * The names of the formats of the house: json, json5, json6, jsox, toon, yaml.
@@ -66,6 +67,7 @@ export const LIBRARY_NAMES = Object.freeze([
     'pixels',
     'colors',
     'formats',
+    'media',
 ]);
 
 /**
@@ -109,6 +111,11 @@ export const FACADE_LIBRARIES = Object.freeze({
             best: (value) => formatBest(value),
             shape: (value) => formatShape(value),
         },
+    },
+    media: {
+        module: '../media/code-media.js',
+        names: [...MEDIA_NAMES],
+        functions: { ...MEDIA_FUNCTIONS },
     },
 });
 

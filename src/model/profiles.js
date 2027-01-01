@@ -14,6 +14,17 @@
  *   - **GPT-6.1 Sol / GPT-6.2 Sol** — 1,050,000 tokens of context and 128,000 of output.
  *     The effort goes from `low` to `max`, and `none` and `minimal` are not supported: a
  *     request for them is raised to `low`.
+ *   - **GPT-6.3 Astra** — the exceptional vision model of the house: a higher rank than
+ *     the Sol, reserved for the work that needs it (video and animation review, the hard
+ *     visual problems that must be described for the other agents). It has the same
+ *     window and output cap as the rest of the GPT family, and the same ladder of effort.
+ *     The house never picks it by fallback or escalation: a caller names it explicitly
+ *     (or uses the `review_media` tool), and the config may change it like any profile.
+ *   - **The Gemini family** — the latest Gemini models also take video and animation
+ *     natively (the house sends them frames through the same vision request, so the
+ *     review works on every provider); the review prefers Astra, because its video
+ *     understanding is the stronger one, and keeps Gemini as the second video-capable
+ *     model of the house.
  *   - **GPT-6.1 Terra** — the same window and the same output, and it keeps the `none`:
  *     the effort goes from `none` to `max`.
  *   - **GPT-6 Luna** — the same window and the same output, and it keeps the `none` too.
@@ -68,6 +79,58 @@ const GPT_WINDOW = 1024 * 1024;
 const GPT_MAX_OUTPUT = 128 * 1000;
 
 /**
+ * The models the house reserves for exceptional work.
+ *
+ * The exceptional model is a rank above the usual head of its family: it is not reached
+ * by the cheapest-member choice, by the fallback ladder or by an automatic escalation.
+ * A caller asks for it by name (or the tool of the media review asks for it), and the
+ * ordinary runs never pay for it by accident.
+ *
+ * @type {ReadonlyArray<string>}
+ * @exports
+ */
+export const EXCEPTIONAL_MODELS = Object.freeze([
+    'openai/gpt-6.3-astra',
+    'gpt-6.3-astra',
+]);
+
+/**
+ * Whether the model is one of the exceptional models of the house.
+ * @param {string|null} model the model id
+ * @returns {boolean}
+ * @exports
+ * @ai.hint pure
+ */
+export function isExceptionalModel(model) {
+    const name = String(model ?? '').trim().toLowerCase();
+    return Boolean(name) && EXCEPTIONAL_MODELS.includes(name);
+}
+
+/** The latest Gemini models that accept video as well as pictures. */
+const GEMINI_VIDEO = /^(?:google\/)?gemini-(?!nano-banana|image)/i;
+
+/**
+ * Whether the model is known to understand video and animation.
+ *
+ * Astra is the exceptional video model of the house; the latest Gemini models take video
+ * too (their video understanding is the second of the house, not the head). The picture
+ * models of Gemini (`nano-banana`, `image`) are not video models.
+ * @param {string|null} model the model id
+ * @returns {boolean}
+ * @exports
+ * @ai.hint pure
+ */
+export function supportsVideo(model) {
+    const name = String(model ?? '').trim();
+    if (!name) return false;
+    if (isExceptionalModel(name)) return true;
+    const profile = MODEL_PROFILES[name];
+    if (profile?.video === true) return true;
+    if (profile?.video === false) return false;
+    return GEMINI_VIDEO.test(name);
+}
+
+/**
  * The profiles of the models of the house.
  *
  * The window is the size of the context **in bytes**, the output cap is the longest
@@ -85,12 +148,14 @@ const GPT_MAX_OUTPUT = 128 * 1000;
  * and reasoning switches.
  *
  * @type {Readonly<Record<string, { window: number, maxOutput: number, ceiling: string|null,
- *   efforts: ReadonlyArray<string>, schemaChannel: string, preferChat?: boolean }>>}
+ *   efforts: ReadonlyArray<string>, schemaChannel: string, preferChat?: boolean,
+ *   exceptional?: boolean, video?: boolean }>>}
  * @exports
  */
 export const MODEL_PROFILES = Object.freeze({
     // The family of GPT: the window and the output are the same for every member.
     'family:gpt': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
+    'openai/gpt-6.3-astra': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format', exceptional: true, video: true },
     'openai/gpt-6.2-sol': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
     'openai/gpt-6.1-sol': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
     // **Terra keeps the `none`:** its card names six levels, from `none` to `max`.
@@ -98,6 +163,7 @@ export const MODEL_PROFILES = Object.freeze({
     // **Luna keeps the `none` too:** the same six levels.
     'openai/gpt-6-luna': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'max', efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], schemaChannel: 'format' },
     // The short names are the same models, and the house takes both.
+    'gpt-6.3-astra': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format', exceptional: true, video: true },
     'gpt-6.2-sol': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
     'gpt-6.1-sol': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
     'gpt-6.1-terra': { window: GPT_WINDOW * 4, maxOutput: GPT_MAX_OUTPUT, ceiling: 'max', efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], schemaChannel: 'format' },
@@ -108,8 +174,8 @@ export const MODEL_PROFILES = Object.freeze({
     'minimax/minimax-m3.1-flash': { window: 1024 * 1024 * 4, maxOutput: 512 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
     // Gemini: the window is shared by the input, the thoughts and the output, and the
     // answer of one request stops at 64K.
-    'google/gemini-4-hydrogen': { window: 1024 * 1024 * 4, maxOutput: 64 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
-    'google/gemini-helium': { window: 1024 * 1024 * 4, maxOutput: 64 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
+    'google/gemini-4-hydrogen': { window: 1024 * 1024 * 4, maxOutput: 64 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto', video: true },
+    'google/gemini-helium': { window: 1024 * 1024 * 4, maxOutput: 64 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto', video: true },
     // Kimi: it takes the reasoning off without a refusal, so `none` stays on its ladder.
     'moonshotai/kimi-k3.1-pro': { window: 1024 * 1024 * 4, maxOutput: 944_000, ceiling: 'high', efforts: ['none', 'low', 'medium', 'high'], schemaChannel: 'auto' },
     'moonshotai/kimi-k3.2-flash': { window: 1024 * 1024 * 4, maxOutput: 944_000, ceiling: 'high', efforts: ['none', 'low', 'medium', 'high'], schemaChannel: 'auto' },
@@ -166,6 +232,8 @@ export const DEFAULT_PROFILE = Object.freeze({
     efforts: ['low', 'medium', 'high', 'xhigh'],
     schemaChannel: 'auto',
     preferChat: false,
+    exceptional: false,
+    video: false,
 });
 
 /**
@@ -188,6 +256,12 @@ export function getModelProfile(model, config = null) {
         efforts: Array.isArray(override.efforts) ? override.efforts : base.efforts,
         schemaChannel: typeof override.schemaChannel === 'string' ? override.schemaChannel : base.schemaChannel,
         preferChat: typeof override.preferChat === 'boolean' ? override.preferChat : (base.preferChat === true),
+        exceptional: typeof override.exceptional === 'boolean'
+            ? override.exceptional
+            : (base.exceptional === true || isExceptionalModel(model)),
+        video: typeof override.video === 'boolean'
+            ? override.video
+            : (base.video === true || supportsVideo(model)),
     };
 }
 

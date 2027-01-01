@@ -24,7 +24,7 @@ This package is the **one place** where they live now.
 | `src/remote/` | **The machines of the user, over SSH**: the connection (the parameters of `~/.ssh/config`, the agent or the key, the key of the host), the files over SFTP and the commands over an exec channel as a **backend of the access**, the tunnel of a port, the mount of a directory |
 | `src/acp/` | **The protocol of the agent**: the protocol, the session, the server, the rights, the terminal, the tools, the proxy, the house |
 | `src/assets/` | **The store of the house**: the blobs, the database, the paths, the tags, the auto-tags, the tools |
-| `src/media/` | **The media**: the size of a picture, APNG, the animation, the facade of the media for a program, the rule of the data URLs, the words about the pictures |
+| `src/media/` | **The media**: the size of a picture, APNG, the animation, the facade of the media for a program (pictures, animations and video through WebCodecs), the exceptional vision review (`review_media` with `openai/gpt-6.3-astra`), the rule of the data URLs, the words about the pictures |
 | `src/tui/` | **The shell of the house**: the state of the dashboard, the render, the application — the best version of them, the one of the webdev |
 | `src/model/` | **The models**: the profiles (the limits of the cards of the vendors) and the references to them |
 | `src/cli/` | **The CLI**: the protocol of the output, the clean text, the state of the input |

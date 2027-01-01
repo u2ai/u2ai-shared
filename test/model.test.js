@@ -24,16 +24,19 @@ import {
     getModelProfile,
     maxOutputFor,
     snapEffort,
+    supportsVideo,
     writeBudgetFor,
 } from '../src/model/profiles.js';
 
 test('the table names every model of the house', () => {
     for (const name of [
         'family:gpt',
+        'openai/gpt-6.3-astra',
         'openai/gpt-6.2-sol',
         'openai/gpt-6.1-sol',
         'openai/gpt-6.1-terra',
         'openai/gpt-6-luna',
+        'gpt-6.3-astra',
         'gpt-6.2-sol',
         'gpt-6.1-terra',
         'gpt-6-luna',
@@ -106,6 +109,20 @@ test('the effort of the models is pulled down to what the card names', () => {
     const terra = getModelProfile('openai/gpt-6.1-terra');
     assert.equal(snapEffort('none', terra), 'none');
     assert.equal(snapEffort('max', terra), 'max');
+});
+
+test('the video-capable models are Astra and the latest Gemini models', () => {
+    assert.equal(supportsVideo('openai/gpt-6.3-astra'), true);
+    assert.equal(supportsVideo('gpt-6.3-astra'), true);
+    assert.equal(supportsVideo('google/gemini-4-hydrogen'), true);
+    assert.equal(supportsVideo('google/gemini-helium'), true);
+    assert.equal(supportsVideo('google/gemini-3.8-flash'), true);
+    assert.equal(supportsVideo('gemini-4-neon'), true);
+    assert.equal(supportsVideo('google/gemini-nano-banana-3'), false);
+    assert.equal(supportsVideo('openai/gpt-6.2-sol'), false);
+    assert.equal(supportsVideo(''), false);
+    assert.equal(getModelProfile('google/gemini-4-hydrogen').video, true);
+    assert.equal(getModelProfile('openai/gpt-6.3-astra').video, true);
 });
 
 test('the profile of a model that is not in the table is the modest one', () => {

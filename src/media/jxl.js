@@ -19,7 +19,7 @@
  * @usedBy media/image-size, media/code-media, media/data-urls, images/raster, decomposer
  * @exports JXL_MIME, JXL_EXTENSIONS, isJxlBytes, readJxlSize, rgbaToPng, jxlAvailable,
  *   jxlHeader, jxlInfo, jxlDecode, jxlDecodePng, jxlToPng, jxlDataUrl, jxlEncode, jxlEncodeAnimation,
- *   jxlDecodeFrames, jxlPackLayers, jxlComposite, jxlFrameDifference, jxlXmp
+ *   jxlDecodeFrames, jxlPackLayers, jxlExtractLayers, jxlComposite, jxlFrameDifference, jxlXmp
  * @ai.tags media, jpeg-xl, jxl, codec, encode, decode, layers
  * @ai.hint io
  */
@@ -170,6 +170,55 @@ function containerBoxes(buffer) {
         offset += size;
     }
     return out;
+}
+
+/**
+ * Whether the bytes are an ISOBMFF container of JPEG XL (as opposed to a raw codestream).
+ * @param {Buffer} buffer
+ * @returns {boolean}
+ * @ai.hint pure
+ */
+function isContainerBytes(buffer) {
+    return Boolean(buffer?.length >= CONTAINER_SIGNATURE.length)
+        && CONTAINER_SIGNATURE.every((byte, index) => buffer[index] === byte);
+}
+
+/**
+ * Append one ISOBMFF box to a JPEG XL container. A raw codestream cannot carry boxes; the
+ * original bytes are returned in that case.
+ * @param {Buffer} buffer
+ * @param {string} type four-character box type
+ * @param {Buffer} data
+ * @returns {Buffer}
+ * @ai.hint pure
+ */
+function appendContainerBox(buffer, type, data) {
+    if (!isContainerBytes(buffer) || typeof type !== 'string' || type.length !== 4) return buffer;
+    const size = 8 + data.length;
+    if (size > 0xffffffff) return buffer;
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(size, 0);
+    header.write(type, 4, 4, 'latin1');
+    return Buffer.concat([buffer, header, data]);
+}
+
+/**
+ * Read the XMP JSON directly from the container boxes without decoding the pixels.
+ * @param {Buffer} buffer
+ * @returns {object|null}
+ * @ai.hint pure
+ */
+function xmpFromContainer(buffer) {
+    if (!isContainerBytes(buffer)) return null;
+    for (const box of containerBoxes(buffer)) {
+        if (box.type !== 'xml ' && box.type !== 'xml\0') continue;
+        try {
+            return JSON.parse(box.data.toString('utf8'));
+        } catch {
+            // Not JSON XMP; the caller may still try the decoder.
+        }
+    }
+    return null;
 }
 
 /**
@@ -767,13 +816,13 @@ function hasTransparency(frame) {
  *   base?: { width: number, height: number, data: Buffer|Uint8Array }|null,
  *   layers?: Array<{ width: number, height: number, data: Buffer|Uint8Array,
  *     x?: number, y?: number, blend?: 'replace'|'blend', name?: string }>,
- *   metadata?: object|null, effort?: number }} request
+ *   metadata?: object|null, effort?: number, embedLayers?: boolean }} request
  * @returns {Promise<Buffer>}
  * @exports
  * @ai.hint io
  */
 export async function jxlPackLayers({
-    width, height, base = null, layers = [], metadata = null, effort = 2,
+    width, height, base = null, layers = [], metadata = null, effort = 2, embedLayers = true,
 } = {}) {
     const w = Math.trunc(Number(width) || 0);
     const h = Math.trunc(Number(height) || 0);
@@ -798,6 +847,7 @@ export async function jxlPackLayers({
         }
         baseFrame = { width: w, height: h, data };
     }
+    const embedded = [{ role: 'base', name: 'base', x: 0, y: 0, blend: 'replace', frame: baseFrame }];
     const encoded = [{
         image: planarOf(baseFrame),
         blend: 'replace',
@@ -810,15 +860,19 @@ export async function jxlPackLayers({
         const blend = layer.blend === 'blend' || layer.blend === 'replace'
             ? layer.blend
             : (hasTransparency(frame) ? 'blend' : 'replace');
+        const name = String(layer.name ?? `layer-${index + 1}`).slice(0, 200);
+        const x = Math.trunc(Number(layer.x) || 0);
+        const y = Math.trunc(Number(layer.y) || 0);
         encoded.push({
             image: planarOf(frame),
-            x: Math.trunc(Number(layer.x) || 0),
-            y: Math.trunc(Number(layer.y) || 0),
+            x,
+            y,
             blend,
             source: 0,
             saveAs: 0,
-            name: String(layer.name ?? `layer-${index + 1}`).slice(0, 200),
+            name,
         });
+        embedded.push({ role: 'layer', name, x, y, blend, frame });
     }
     const result = await module.format(
         { kind: 'layers', image: { width: w, height: h, layers: encoded } },
@@ -837,7 +891,126 @@ export async function jxlPackLayers({
             }
         }
     }
+    // The decoder composites the native layers into the final frame and does not expose the
+    // individual layer frames. A private container box carries every layer as its own JPEG XL
+    // still, so the layers of a packed file can be extracted exactly later; standard decoders
+    // ignore the unknown box.
+    if (embedLayers && isContainerBytes(bytes)) {
+        try {
+            const entries = [];
+            const chunks = [];
+            let offset = 0;
+            for (const item of embedded) {
+                const encodedLayer = await jxlEncode(item.frame, { lossless: true });
+                entries.push({
+                    role: item.role,
+                    name: item.name,
+                    x: item.x,
+                    y: item.y,
+                    blend: item.blend,
+                    width: item.frame.width,
+                    height: item.frame.height,
+                    offset,
+                    length: encodedLayer.length,
+                });
+                chunks.push(encodedLayer);
+                offset += encodedLayer.length;
+            }
+            const header = Buffer.from(JSON.stringify({
+                version: 1,
+                kind: 'u2ai-jxl-layer-data',
+                width: w,
+                height: h,
+                entries,
+            }), 'utf8');
+            const length = Buffer.alloc(4);
+            length.writeUInt32BE(header.length, 0);
+            bytes = appendContainerBox(bytes, 'u2la', Buffer.concat([length, header, ...chunks]));
+        } catch {
+            // The native layers are valid even when the sidecar data cannot be encoded.
+        }
+    }
     return bytes;
+}
+
+/**
+ * Extract the layers of a layered JPEG XL file.
+ *
+ * A file packed by `jxlPackLayers` carries the individual layer frames in its `u2la` box, so
+ * every layer is decoded exactly (its own size, offset, blend mode and name). A layered file
+ * from another encoder is decoded to its composite frame: the standard decoder coalesces the
+ * native layers into the final picture, so that frame is returned as `composite` with no
+ * separate layers.
+ * @param {Buffer|Uint8Array} bytes
+ * @returns {Promise<{ width: number, height: number,
+ *   base: { name: string, x: number, y: number, blend: string, width: number, height: number,
+ *     data: Buffer }|null,
+ *   layers: Array<{ role: string, name: string, x: number, y: number, blend: string,
+ *     width: number, height: number, data: Buffer }>,
+ *   composite: { width: number, height: number, data: Buffer }|null,
+ *   metadata: object|null, source: 'embedded'|'composite' }>}
+ * @exports
+ * @ai.hint io
+ */
+export async function jxlExtractLayers(bytes) {
+    const input = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes ?? []);
+    if (!isJxlBytes(input)) throw new Error('The bytes are not a JPEG XL picture.');
+    const metadata = xmpFromContainer(input) ?? await jxlXmp(input);
+    const box = isContainerBytes(input)
+        ? containerBoxes(input).find((item) => item.type === 'u2la')
+        : null;
+    if (box && box.data.length >= 4) {
+        try {
+            const headerLength = box.data.readUInt32BE(0);
+            if (headerLength > 0 && 4 + headerLength <= box.data.length) {
+                const header = JSON.parse(box.data.subarray(4, 4 + headerLength).toString('utf8'));
+                const payload = box.data.subarray(4 + headerLength);
+                let base = null;
+                const layers = [];
+                for (const entry of Array.isArray(header?.entries) ? header.entries : []) {
+                    const offset = Math.max(0, Math.trunc(Number(entry?.offset) || 0));
+                    const length = Math.max(0, Math.trunc(Number(entry?.length) || 0));
+                    if (!length || offset + length > payload.length) continue;
+                    const frame = await jxlDecode(payload.subarray(offset, offset + length));
+                    const item = {
+                        role: String(entry?.role ?? 'layer'),
+                        name: String(entry?.name ?? `layer-${layers.length + 1}`),
+                        x: Math.trunc(Number(entry?.x) || 0),
+                        y: Math.trunc(Number(entry?.y) || 0),
+                        blend: String(entry?.blend ?? 'replace'),
+                        width: frame.width,
+                        height: frame.height,
+                        data: frame.data,
+                    };
+                    if (item.role === 'base') base = item;
+                    else layers.push(item);
+                }
+                if (base || layers.length) {
+                    return {
+                        width: Number(header?.width) || base?.width || 0,
+                        height: Number(header?.height) || base?.height || 0,
+                        base,
+                        layers,
+                        composite: null,
+                        metadata,
+                        source: 'embedded',
+                    };
+                }
+            }
+        } catch {
+            // A malformed sidecar falls through to the composite frame below.
+        }
+    }
+    const composite = await jxlDecode(input);
+    return {
+        width: composite.width,
+        height: composite.height,
+        base: null,
+        layers: [],
+        composite: { width: composite.width, height: composite.height, data: composite.data },
+        metadata,
+        source: 'composite',
+    };
 }
 
 /**

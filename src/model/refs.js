@@ -28,7 +28,7 @@
  * @ai.hint pure
  */
 
-import { contextBytes, getModelProfile, snapEffort } from '@u2ai/shared/model';
+import { contextBytes, getModelProfile, isExceptionalModel, snapEffort } from '@u2ai/shared/model';
 
 /** The prefix that names a family of models instead of a model. */
 export const FAMILY_PREFIX = 'family:';
@@ -319,7 +319,13 @@ export function familyLadder(config, model) {
         const list = members.map((item) => String(item ?? '').trim()).filter(Boolean);
         const at = list.indexOf(name);
         if (at < 0) continue;
-        for (const item of list.slice(at + 1)) if (!out.includes(item)) out.push(item);
+        // The exceptional model is a rank above the family, not a rung of its fallback:
+        // the house reaches it by name (the media review asks for it), never by accident
+        // when an ordinary model refuses.
+        for (const item of list.slice(at + 1)) {
+            if (isExceptionalModel(item)) continue;
+            if (!out.includes(item)) out.push(item);
+        }
     }
     return out;
 }

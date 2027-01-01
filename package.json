@@ -97,6 +97,7 @@
     "./media-image-size": "./src/media/image-size.js",
     "./media-inline-base64": "./src/media/inline-base64.js",
     "./media-jxl": "./src/media/jxl.js",
+    "./media-review": "./src/media/media-review.js",
     "./jxl": "./src/media/jxl.js",
     "./inline-base64": "./src/media/inline-base64.js",
     "./media-tools": "./src/media/tools.js",
@@ -204,6 +205,7 @@
   "optionalDependencies": {
     "@bitruvius/turbo-jxl": "^0.3.5",
     "@imagemagick/magick-wasm": "^0.0.46",
+    "@napi-rs/webcodecs": "^1.5.0",
     "@stdlib/math-base-special-erf": "^0.2.6",
     "@stdlib/math-base-special-erfc": "^0.2.5",
     "@stdlib/math-base-special-gamma": "^0.3.1",
@@ -218,7 +220,8 @@
     "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",
     "sharp": "^0.35.6",
-    "ssh2": "^1.17.0"
+    "ssh2": "^1.17.0",
+    "upng-js": "^2.1.0"
   },
   "allowScripts": {
     "canvas@3.2.3": true,
