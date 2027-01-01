@@ -96,6 +96,8 @@
     "./media-data-urls": "./src/media/data-urls.js",
     "./media-image-size": "./src/media/image-size.js",
     "./media-inline-base64": "./src/media/inline-base64.js",
+    "./media-jxl": "./src/media/jxl.js",
+    "./jxl": "./src/media/jxl.js",
     "./inline-base64": "./src/media/inline-base64.js",
     "./media-tools": "./src/media/tools.js",
     "./media-vision": "./src/media/vision.js",
@@ -200,6 +202,7 @@
     "yaml": "^2.9.1"
   },
   "optionalDependencies": {
+    "@bitruvius/turbo-jxl": "^0.3.5",
     "@imagemagick/magick-wasm": "^0.0.46",
     "@stdlib/math-base-special-erf": "^0.2.6",
     "@stdlib/math-base-special-erfc": "^0.2.5",
@@ -208,6 +211,7 @@
     "canvas": "^4.0.0-rc3",
     "culori": "^4.0.2",
     "gl-matrix": "^3.4.4",
+    "jpegxl": "^9.1.0",
     "ml-matrix": "^6.15.1",
     "node-ssh": "^14.0.0",
     "openvector": "^0.1.7",

@@ -36,6 +36,14 @@
 
 import { readAnimationInfo, detectMediaMime } from './image-size.js';
 import { loadOptional } from '../utils/optional.js';
+import {
+    isJxlBytes,
+    jxlDecodeFrames,
+    jxlDecodePng,
+    jxlEncode,
+    jxlInfo,
+    rgbaToPng,
+} from './jxl.js';
 
 /**
  * The names of the operations над медиа.
@@ -48,6 +56,7 @@ export const MEDIA_NAMES = Object.freeze([
     'decode',
     'info',
     'frames',
+    'encode',
 ]);
 
 /**
@@ -124,11 +133,33 @@ export async function mediaDecode({ image = null, format = null } = {}) {
     if (!bytes) {
         return { ok: false, bytes: null, width: null, height: null, format: null, error: 'the bytes of the picture are needed' };
     }
+    const detected = detectMediaMime('', bytes);
+    if (isJxlBytes(bytes) || detected === 'image/jxl') {
+        try {
+            const decoded = await jxlDecodePng(bytes);
+            return {
+                ok: true,
+                bytes: decoded.data.toString('base64'),
+                width: decoded.width,
+                height: decoded.height,
+                format: 'image/jxl',
+                mime: 'image/jxl',
+                png: decoded.base64,
+                dataUrl: decoded.dataUrl,
+                error: null,
+            };
+        } catch (error) {
+            return {
+                ok: false, bytes: null, width: null, height: null, format: 'image/jxl',
+                error: error?.message ?? String(error),
+            };
+        }
+    }
     const codecs = await webcodecsOf();
     if (!codecs?.ImageDecoder) {
         return { ok: false, bytes: null, width: null, height: null, format: null, error: 'webcodecs is not installed' };
     }
-    const mime = format ?? detectMediaMime('', bytes) ?? 'image/png';
+    const mime = format ?? detected ?? 'image/png';
     let decoder = null;
     try {
         decoder = new codecs.ImageDecoder({ data: bytes, type: mime });
@@ -181,6 +212,27 @@ export async function mediaInfo({ media = null } = {}) {
         };
     }
     const mime = detectMediaMime('', bytes);
+    if (isJxlBytes(bytes) || mime === 'image/jxl') {
+        try {
+            const info = await jxlInfo(bytes);
+            return {
+                ok: Boolean(info.width && info.height) || info.frames > 0,
+                mime: 'image/jxl',
+                width: info.width,
+                height: info.height,
+                frames: info.frames,
+                delays: info.delays,
+                loop: info.loop,
+                duration: info.duration,
+                error: null,
+            };
+        } catch (error) {
+            return {
+                ok: false, mime: 'image/jxl', width: null, height: null, frames: 0, delays: [],
+                loop: null, duration: 0, error: error?.message ?? String(error),
+            };
+        }
+    }
     const { readRasterSize } = await import('./image-size.js');
     const size = readRasterSize(bytes, mime);
     const animation = readAnimationInfo(bytes, mime);
@@ -219,15 +271,45 @@ export async function mediaFrames({ media = null, indexes = null } = {}) {
         };
     }
     const mime = detectMediaMime('', bytes);
-    const animation = readAnimationInfo(bytes, mime);
-    // **Пустой список — это «все кадры», а не «кадр номер ноль».** `Number(null)` — это
-    // ноль, поэтому отсутствие значения проверяется раньше, чем число.
     const asked = indexes === null || indexes === undefined
         ? []
         : (Array.isArray(indexes) ? indexes : [indexes]);
     const wanted = asked
         .map((item) => Number(item))
         .filter((item) => Number.isInteger(item) && item >= 0);
+    if (isJxlBytes(bytes) || mime === 'image/jxl') {
+        try {
+            const decoded = await jxlDecodeFrames(bytes);
+            const list = wanted.length
+                ? decoded.frames.filter((frame) => wanted.includes(frame.index))
+                : decoded.frames;
+            return {
+                ok: true,
+                frames: decoded.frames.length,
+                delays: decoded.delays,
+                loop: decoded.loop,
+                duration: decoded.duration,
+                images: list.map((frame) => ({
+                    index: frame.index,
+                    bytes: frame.data.toString('base64'),
+                    png: rgbaToPng(frame).toString('base64'),
+                    width: frame.width,
+                    height: frame.height,
+                    duration: Math.round((frame.durationMs ?? 0) * 1000),
+                    name: frame.name,
+                })),
+                error: null,
+            };
+        } catch (error) {
+            return {
+                ok: false, frames: 0, delays: [], loop: null, duration: 0, images: [],
+                error: error?.message ?? String(error),
+            };
+        }
+    }
+    const animation = readAnimationInfo(bytes, mime);
+    // **Пустой список — это «все кадры», а не «кадр номер ноль».** `Number(null)` — это
+    // ноль, поэтому отсутствие значения проверяется раньше, чем число.
     const codecs = await webcodecsOf();
     if (!codecs?.ImageDecoder) {
         return {
@@ -286,6 +368,76 @@ export async function mediaFrames({ media = null, indexes = null } = {}) {
 }
 
 /**
+ * Encode raw RGBA pixels into a picture: PNG in memory or JPEG XL (lossless or lossy).
+ *
+ * The pixels enter and leave in base64, like the rest of the facade. JPEG XL decoding
+ * gives `png` and `dataUrl` alongside the raw RGBA, so a model can see the picture
+ * without a temporary file.
+ *
+ * @param {{ pixels?: unknown, width?: number, height?: number, format?: string,
+ *   quality?: number, lossless?: boolean }} request
+ * @returns {Promise<{ ok: boolean, bytes: string|null, base64: string|null, dataUrl: string|null,
+ *   mime: string|null, width: number|null, height: number|null, error: string|null }>}
+ * @exports
+ * @ai.hint io
+ */
+export async function mediaEncode({ pixels = null, width = null, height = null, format = 'png',
+    quality = 92, lossless = null } = {}) {
+    const bytes = bytesOf(pixels);
+    const w = Math.trunc(Number(width) || 0);
+    const h = Math.trunc(Number(height) || 0);
+    if (!bytes || !w || !h || bytes.length !== w * h * 4) {
+        return {
+            ok: false, bytes: null, base64: null, dataUrl: null, mime: null, width: null, height: null,
+            error: 'the RGBA pixels of width * height * 4 bytes are needed',
+        };
+    }
+    const kind = String(format ?? 'png').trim().toLowerCase();
+    try {
+        if (kind === 'jxl' || kind === 'jpegxl' || kind === 'image/jxl') {
+            const encoded = await jxlEncode({ width: w, height: h, data: bytes }, {
+                lossless: lossless === null ? true : Boolean(lossless),
+                quality: Number(quality) || 92,
+            });
+            const base64 = encoded.toString('base64');
+            return {
+                ok: true,
+                bytes: base64,
+                base64,
+                dataUrl: `data:image/jxl;base64,${base64}`,
+                mime: 'image/jxl',
+                width: w,
+                height: h,
+                error: null,
+            };
+        }
+        if (kind === 'png' || kind === 'image/png') {
+            const png = rgbaToPng({ width: w, height: h, data: bytes });
+            const base64 = png.toString('base64');
+            return {
+                ok: true,
+                bytes: base64,
+                base64,
+                dataUrl: `data:image/png;base64,${base64}`,
+                mime: 'image/png',
+                width: w,
+                height: h,
+                error: null,
+            };
+        }
+        return {
+            ok: false, bytes: null, base64: null, dataUrl: null, mime: null, width: null, height: null,
+            error: `the format "${kind}" is not written here: use png or jxl`,
+        };
+    } catch (error) {
+        return {
+            ok: false, bytes: null, base64: null, dataUrl: null, mime: null, width: null, height: null,
+            error: error?.message ?? String(error),
+        };
+    }
+}
+
+/**
  * The operations над медиа, by name.
  *
  * @type {Readonly<Record<string, Function>>}
@@ -296,4 +448,5 @@ export const MEDIA_FUNCTIONS = Object.freeze({
     decode: (request) => mediaDecode(request ?? {}),
     info: (request) => mediaInfo(request ?? {}),
     frames: (request) => mediaFrames(request ?? {}),
+    encode: (request) => mediaEncode(request ?? {}),
 });

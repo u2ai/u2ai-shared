@@ -68,6 +68,7 @@ export * from './formats/model-format.js';
 
 export * from './tools/catalog.js';
 export * from './house/house.js';
+export * from './media/jxl.js';
 export * from './media/data-urls.js';
 export * from './media/vision.js';
 export * from './media/image-size.js';

@@ -33,10 +33,11 @@
 
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { isJxlBytes, jxlInfo, readJxlSize } from './jxl.js';
 
 /** The extensions of the pictures the house reads. */
 export const MEDIA_EXTENSIONS = Object.freeze([
-    '.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.svg', '.ico',
+    '.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.bmp', '.svg', '.ico', '.jxl',
 ]);
 
 /** The mime type of a picture, by its extension. */
@@ -50,6 +51,7 @@ export const MIME_BY_EXTENSION = Object.freeze({
     '.bmp': 'image/bmp',
     '.svg': 'image/svg+xml',
     '.ico': 'image/x-icon',
+    '.jxl': 'image/jxl',
 });
 
 /**
@@ -79,7 +81,9 @@ export function detectMediaMime(filename, bytes = null) {
  * @ai.hint pure
  */
 function sniffMime(bytes) {
-    if (!Buffer.isBuffer(bytes) || bytes.length < 12) return null;
+    if (!Buffer.isBuffer(bytes) || bytes.length < 2) return null;
+    if (isJxlBytes(bytes)) return 'image/jxl';
+    if (bytes.length < 12) return null;
     if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
     if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
     if (bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
@@ -107,6 +111,9 @@ function sniffMime(bytes) {
 export function readRasterSize(bytes, mime) {
     const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes ?? []);
     try {
+        if (mime === 'image/jxl') {
+            return readJxlSize(buffer) ?? { width: null, height: null };
+        }
         if (mime === 'image/png' && buffer.length > 24) {
             return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
         }
@@ -475,6 +482,27 @@ export async function pictureSize(root, file) {
             loop: null,
             duration: 0,
             error: null,
+        };
+    }
+    if (mime === 'image/jxl') {
+        const info = await jxlInfo(bytes).catch(() => null);
+        const size = info?.width && info?.height
+            ? { width: info.width, height: info.height }
+            : readRasterSize(bytes, mime);
+        const known = size.width !== null && size.height !== null;
+        return {
+            path: rel,
+            mime,
+            width: size.width,
+            height: size.height,
+            viewBox: null,
+            ratio: size.width && size.height ? Math.round((size.width / size.height) * 1000) / 1000 : null,
+            bytes: bytes.length,
+            frames: info?.frames ?? 0,
+            delays: info?.delays ?? [],
+            loop: info?.loop ?? null,
+            duration: info?.duration ?? 0,
+            error: known ? null : 'The size of this format is not read.',
         };
     }
     const size = readRasterSize(bytes, mime);
