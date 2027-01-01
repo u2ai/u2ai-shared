@@ -63,6 +63,10 @@ export function assetUsePayload({ asset, path: file, bytes, mode }) {
         bytes: asset.bytes,
         format: asset.format,
         path: file,
+        // The provenance of the asset: the library is shared by every project, and an
+        // asset made for another task must be recognized as such before it is used.
+        source: asset.source ?? null,
+        createdAt: asset.createdAt ?? null,
     };
     if (wanted === 'path') return { ...base, mode: 'path' };
     if (wanted === 'url') {
@@ -130,6 +134,8 @@ export function assetTools({ cwd = process.cwd(), config = null, env = process.e
                         description: asset.description,
                         collection: asset.collection,
                         path: libraryNow.path(asset),
+                        source: asset.source ?? null,
+                        createdAt: asset.createdAt ?? null,
                     })),
                 };
             } finally {
