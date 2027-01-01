@@ -124,7 +124,7 @@ export function formatHint(format) {
     if (name === 'yaml') {
         return 'The answer is in YAML: the keys are followed by a colon, and the nesting is the indentation.';
     }
-    return 'The answer is in JSON.';
+    return 'The answer is in JSON. Big integers may be written as plain integer literals and are read back as BigInt.';
 }
 
 /**

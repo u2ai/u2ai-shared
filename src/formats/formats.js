@@ -26,14 +26,15 @@
  *   задача: модель должна сгенерировать нормальный формат, а парсер — честно сказать,
  *   что не разобрал.
  *
- * @depends json5, json-6, jsox, yaml, @toon-format/toon
+ * @depends json-with-bigint, json5, json-6, jsox, yaml, @toon-format/toon
  * @usedBy util/text, openai/responses, agent/tools
- * @exports FORMATS, parseData, encodeData, bestFormat, detectFormat, formatOf
+ * @exports FORMATS, holdsBigInt, parseData, encodeData, bestFormat, detectFormat, formatOf
  * @ai.tags house, formats, parse, encode
  * @ai.hint pure
  * @changed 2026-11-29 Универсальный парсер дома: JSON, JSON5, JSON6, JSOX, TOON, YAML.
  */
 
+import { JSONParse, JSONStringify } from 'json-with-bigint';
 import JSON5 from 'json5';
 import JSON6 from 'json-6';
 import JSOX from 'jsox';
@@ -55,13 +56,41 @@ import { encode as toonEncode, decode as toonDecode } from '@toon-format/toon';
  * @ai.hint pure
  */
 export const FORMATS = Object.freeze([
-    { name: 'json', parse: (text) => JSON.parse(text) },
+    { name: 'json', parse: (text) => JSONParse(text) },
     { name: 'json5', parse: (text) => JSON5.parse(text) },
     { name: 'json6', parse: (text) => JSON6.parse(text) },
     { name: 'jsox', parse: (text) => JSOX.parse(text) },
     { name: 'toon', parse: (text) => toonDecode(text) },
     { name: 'yaml', parse: (text) => YAML.parse(text) },
 ]);
+
+/**
+ * Whether a value holds a BigInt anywhere inside it.
+ *
+ * JSON5, JSON6, YAML and TOON cannot keep a BigInt: they either drop the field or turn the
+ * number into a float and lose precision. Only JSON (through `json-with-bigint`) and JSOX
+ * transport BigInt as itself.
+ * @param {unknown} value
+ * @returns {boolean}
+ * @exports
+ * @ai.hint pure
+ */
+export function holdsBigInt(value) {
+    const seen = new Set();
+    const visit = (item) => {
+        if (typeof item === 'bigint') return true;
+        if (!item || typeof item !== 'object' || seen.has(item)) return false;
+        seen.add(item);
+        if (Array.isArray(item)) return item.some(visit);
+        if (item instanceof Map) return [...item.keys()].some(visit) || [...item.values()].some(visit);
+        if (item instanceof Set) return [...item].some(visit);
+        return Object.values(item).some(visit);
+    };
+    return visit(value);
+}
+
+/** The writers that keep BigInt as itself. */
+const BIGINT_FORMATS = new Set(['json', 'jsox']);
 
 /**
  * The formats that can write.
@@ -79,7 +108,7 @@ export const WRITERS = Object.freeze([
     { name: 'json6', encode: (value) => JSON6.stringify(value, null, 2) },
     { name: 'jsox', encode: (value) => JSOX.stringify(value, null, 2) },
     { name: 'yaml', encode: (value) => YAML.stringify(value) },
-    { name: 'json', encode: (value) => JSON.stringify(value, null, 2) },
+    { name: 'json', encode: (value) => JSONStringify(value, null, 2) },
 ]);
 
 /**
@@ -229,6 +258,14 @@ export function encodeData(value, format = 'json') {
     if (!writer) {
         return { ok: false, text: '', format: null, error: `The house does not write ${name}.` };
     }
+    if (holdsBigInt(value) && !BIGINT_FORMATS.has(name)) {
+        return {
+            ok: false,
+            text: '',
+            format: name,
+            error: `The format ${name} cannot keep BigInt values as themselves; use json or jsox.`,
+        };
+    }
     try {
         return { ok: true, text: writer.encode(value), format: name, error: null };
     } catch (error) {
@@ -371,13 +408,27 @@ export function depthOf(value, level = 0) {
  * @ai.hint pure
  */
 export function bestFormat(value, { threshold = 0.8 } = {}) {
+    const bigInt = holdsBigInt(value);
     const sizes = {};
     for (const writer of WRITERS) {
         try {
+            if (bigInt && !BIGINT_FORMATS.has(writer.name)) {
+                sizes[writer.name] = Number.POSITIVE_INFINITY;
+                continue;
+            }
             sizes[writer.name] = writer.encode(value).length;
         } catch {
             sizes[writer.name] = Number.POSITIVE_INFINITY;
         }
+    }
+    if (bigInt) {
+        // JSON with BigInt keeps the large integers as BigInt; it is the format every host
+        // and every model reads without a special parser.
+        return {
+            format: 'json',
+            reason: 'The data holds BigInt values, and JSON with BigInt keeps them as themselves.',
+            size: sizes,
+        };
     }
     const even = uniformity(value);
     // Глубина **общих** вложенных объектов: TOON складывает одинаковые в заголовок

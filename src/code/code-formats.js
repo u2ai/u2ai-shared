@@ -3,7 +3,8 @@
  *
  *   The house speaks six formats: JSON, JSON5, JSON6, JSOX, TOON and YAML. The model
  *   writes them and the model reads them, and the **parser of the house** knows all six
- *   — it does not guess, it tries and the first that fits wins.
+ *   — it does not guess, it tries and the first that fits wins. JSON is read and written
+ *   with `json-with-bigint`, so BigInt values survive the round trip as themselves.
  *
  *   A program of Code Mode may need the same: read a file that is TOON and answer with
  *   JSON5, say. The realm cannot load a module — so the formats come through the facade
