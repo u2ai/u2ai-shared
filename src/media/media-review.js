@@ -19,7 +19,7 @@
  *
  * @depends model/profiles, openai/responses, media/code-media, media/image-size
  * @usedBy u2ai-server/tools/tools, u2ai-webdev/agent/tools
- * @exports ASTRA_MODEL, EXCEPTIONAL_VISION_MODEL, VIDEO_REVIEW_FALLBACKS,
+ * @exports ASTRA_MODEL, EXCEPTIONAL_VISION_MODEL, VIDEO_REVIEW_FALLBACKS, resolveReviewModel,
  *          MEDIA_REVIEW_SCHEMA, MEDIA_REVIEW_FRAMES, mediaReviewInstructions, reviewMedia,
  *          mediaReviewText
  * @ai.tags media, review, vision, video, animation, astra
@@ -49,6 +49,29 @@ export const VIDEO_REVIEW_FALLBACKS = Object.freeze([
 
 /** The default number of frames a review samples from a video or an animation. */
 export const MEDIA_REVIEW_FRAMES = 12;
+
+/**
+ * The model the review asks, with the short names of the house resolved.
+ *
+ * An empty name is the exceptional model of the house. `gemini` (or
+ * `gemini-family`) is the latest video-capable Gemini of the fallback chain; a short Gemini
+ * name gets the provider of the house. `astra` is the exceptional model too.
+ * @param {string|null} model
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function resolveReviewModel(model) {
+    const name = String(model ?? '').trim();
+    if (!name) return ASTRA_MODEL;
+    const lower = name.toLowerCase();
+    if (lower === 'astra' || lower === 'gpt-6.3-astra') return ASTRA_MODEL;
+    if (lower === 'gemini' || lower === 'gemini-family' || lower === 'google/gemini') {
+        return VIDEO_REVIEW_FALLBACKS[0];
+    }
+    if (/^gemini-/i.test(name)) return `google/${name}`;
+    return name;
+}
 
 /**
  * The schema of the review: what the other agents receive.
@@ -269,7 +292,8 @@ export async function reviewMedia({
     }
     const bytes = bytesOf(media);
     if (!bytes) return { ...empty, error: 'The bytes of the media are needed.' };
-    const chosen = String(model ?? '').trim() || ASTRA_MODEL;
+    const askedModel = String(model ?? '').trim();
+    const chosen = resolveReviewModel(askedModel);
     const askedCount = Number.isSafeInteger(Number(count)) && Number(count) > 0
         ? Number(count)
         : MEDIA_REVIEW_FRAMES;
@@ -313,7 +337,8 @@ export async function reviewMedia({
     // latest Gemini models of the house take the same frames (their video understanding
     // is the second of the house). A model the caller named explicitly stays alone.
     const chain = [chosen];
-    if (chosen === ASTRA_MODEL) {
+    const geminiFamily = /^gemini(?:-family)?$/i.test(askedModel) || askedModel.toLowerCase() === 'google/gemini';
+    if (chosen === ASTRA_MODEL || geminiFamily) {
         for (const item of VIDEO_REVIEW_FALLBACKS) {
             if (!chain.includes(item)) chain.push(item);
         }

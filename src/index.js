@@ -74,6 +74,7 @@ export * from './media/vision.js';
 export * from './media/image-size.js';
 export * from './media/apng.js';
 export * from './media/animation.js';
+export * from './media/browser-recording.js';
 export * from './media/code-media.js';
 export * from './media/media-review.js';
 export * from './media/tools.js';

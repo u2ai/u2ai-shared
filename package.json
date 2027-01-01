@@ -91,6 +91,7 @@
     "./mcp-client": "./src/mcp/client.js",
     "./mcp-presets": "./src/mcp/presets.js",
     "./media-animation": "./src/media/animation.js",
+    "./media-browser-recording": "./src/media/browser-recording.js",
     "./media-apng": "./src/media/apng.js",
     "./media-code": "./src/media/code-media.js",
     "./media-data-urls": "./src/media/data-urls.js",

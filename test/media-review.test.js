@@ -9,7 +9,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ASTRA_MODEL, MEDIA_REVIEW_SCHEMA, mediaReviewText, reviewMedia } from '../src/media/media-review.js';
+import {
+    ASTRA_MODEL,
+    MEDIA_REVIEW_SCHEMA,
+    mediaReviewText,
+    resolveReviewModel,
+    reviewMedia,
+} from '../src/media/media-review.js';
 
 async function hasVideo() {
     const module = await import('@napi-rs/webcodecs').catch(() => null);
@@ -68,6 +74,17 @@ function reviewAnswer(body, data) {
 test('the exceptional model is openai/gpt-6.3-astra', () => {
     assert.equal(ASTRA_MODEL, 'openai/gpt-6.3-astra');
     assert.deepEqual(MEDIA_REVIEW_SCHEMA.required, ['summary', 'problems', 'tasks']);
+});
+
+test('the short names of the review resolve to the video models of the house', () => {
+    assert.equal(resolveReviewModel(''), ASTRA_MODEL);
+    assert.equal(resolveReviewModel(null), ASTRA_MODEL);
+    assert.equal(resolveReviewModel('astra'), ASTRA_MODEL);
+    assert.equal(resolveReviewModel('gpt-6.3-astra'), ASTRA_MODEL);
+    assert.equal(resolveReviewModel('gemini'), 'google/gemini-4-hydrogen');
+    assert.equal(resolveReviewModel('gemini-family'), 'google/gemini-4-hydrogen');
+    assert.equal(resolveReviewModel('gemini-helium'), 'google/gemini-helium');
+    assert.equal(resolveReviewModel('google/gemini-4-hydrogen'), 'google/gemini-4-hydrogen');
 });
 
 test('the review sends the frames as image parts and returns problems and tasks', async (t) => {
@@ -158,6 +175,32 @@ test('when Astra does not answer, the review falls back to a video-capable Gemin
     assert.equal(result.model, 'google/gemini-4-hydrogen');
     assert.deepEqual(seen, [ASTRA_MODEL, 'google/gemini-4-hydrogen']);
     assert.match(mediaReviewText(result), /google\/gemini-4-hydrogen/);
+});
+
+test('the gemini family name falls back through the Gemini video models', async (t) => {
+    if (!await hasVideo()) {
+        t.skip('webcodecs video is not installed');
+        return;
+    }
+    const webm = await webmOf([10, 80]);
+    const seen = [];
+    const client = {
+        responses: {
+            async create(body) {
+                seen.push(body.model);
+                if (body.model === 'google/gemini-4-hydrogen') throw new Error('the model is not allowed for this key');
+                return reviewAnswer(body, {
+                    summary: 'The frame is flat but readable.',
+                    problems: [],
+                    tasks: [],
+                });
+            },
+        },
+    };
+    const result = await reviewMedia({ client, model: 'gemini', media: webm, count: 1 });
+    assert.equal(result.ok, true, result.error ?? 'the Gemini helium fallback answered');
+    assert.equal(result.model, 'google/gemini-helium');
+    assert.deepEqual(seen, ['google/gemini-4-hydrogen', 'google/gemini-helium']);
 });
 
 test('the review refuses without a client or without media', async () => {
