@@ -295,6 +295,8 @@ export async function createClient({
     // The style of the model name a host takes (`openai/gpt-6.1-terra` vs `gpt-6.1-terra`):
     // learned from the first refusal, remembered for the next requests of this client.
     const modelStyles = new Map();
+    // The hosts that refused for the lack of money: they are not asked again in this run.
+    const brokeHosts = new Set();
     const withoutRefused = (route, value) => {
         const names = [...refused[route]];
         if (!names.length || !isRecord(value)) return value;
@@ -502,9 +504,18 @@ export async function createClient({
         // A host that says "I do not serve this route" was not asked: the route itself is
         // missing, and the caller may answer it another way.
         let skippedForRoute = false;
+        let skippedForBalance = false;
         const requestedModel = textOf(model).trim() || (isRecord(body) ? textOf(body.model).trim() : '');
         try {
             for (const backend of chain) {
+                // A host that ran out of money is not asked again: the next host takes the
+                // request, and its answer is the one the caller sees.
+                if (brokeHosts.has(backend.baseURL)) {
+                    announce({ type: 'request.skip', backend: backend.baseURL, reason: 'no balance' });
+                    record.attempts.push({ backend: backend.baseURL, skipped: true, reason: 'no balance' });
+                    skippedForBalance = true;
+                    continue;
+                }
                 if (supports && backend.supports?.[supports] === false) {
                     announce({ type: 'request.skip', backend: backend.baseURL, reason: `no ${supports} route` });
                     record.attempts.push({ backend: backend.baseURL, skipped: true, reason: `no ${supports} route` });
@@ -558,6 +569,12 @@ export async function createClient({
                             durationMs: Date.now() - attemptStarted,
                         });
                         if (error?.name === 'AbortError' || error?.code === 'ABORTED') throw error;
+                        // A host without money is remembered: asking it again only wastes
+                        // time, and the next host of the chain takes the request.
+                        if (outOfCredit(error)) {
+                            brokeHosts.add(backend.baseURL);
+                            announce({ type: 'host.broke', backend: backend.baseURL, error: error.message });
+                        }
                         // Only a refusal of the model itself asks for another name of it on
                         // this host; any other refusal moves on to the next host.
                         if (!isModelRefusal(error) || variant === names[names.length - 1]) {
@@ -580,6 +597,12 @@ export async function createClient({
             // the caller knows it. The status is the one of a missing route, so the fallback
             // of the client reads it as one.
             throw new ApiError(`No host serves the ${supports} route.`, { code: 'ROUTE_UNSUPPORTED', status: 404 });
+        }
+        if (!lastError && skippedForBalance) {
+            throw new ApiError('No host with balance is available for this request.', {
+                code: 'NO_BACKEND',
+                details: { broken: [...brokeHosts] },
+            });
         }
         throw lastError ?? new ApiError('No backend answered the request.', { code: 'NO_BACKEND' });
     }
@@ -873,11 +896,13 @@ export async function createClient({
          * @returns {Array<{ label: string, baseURL: string, call: Function }>}
          */
         channels(kind = 'text', model = null) {
-            return resolveBackends(config, { kind, model, env }).map((backend) => ({
-                label: backend.baseURL,
-                baseURL: backend.baseURL,
-                call: (path, options = {}) => callBackend(backend, path, options),
-            }));
+            return resolveBackends(config, { kind, model, env })
+                .filter((backend) => !brokeHosts.has(backend.baseURL))
+                .map((backend) => ({
+                    label: backend.baseURL,
+                    baseURL: backend.baseURL,
+                    call: (path, options = {}) => callBackend(backend, path, options),
+                }));
         },
 
         /**

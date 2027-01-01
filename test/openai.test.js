@@ -549,6 +549,61 @@ test('a model that the first host does not know moves to the next host', async (
     assert.ok(calls.at(-1).url.includes('router.test'));
 });
 
+test('a host without balance hands the request to the next aggregator and is not asked again', async () => {
+    const original = globalThis.fetch;
+    const calls = [];
+    const bodyOf = (payload) => (async function* () { yield Buffer.from(JSON.stringify(payload)); })();
+    globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        calls.push({ url: String(url), model: body.model });
+        if (String(url).includes('poor.test')) {
+            return {
+                status: 402,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                body: bodyOf({ error: { message: 'Insufficient balance to run this request.' } }),
+            };
+        }
+        return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            body: bodyOf({
+                id: 'resp_ok', status: 'completed', model: body.model,
+                output: [{ type: 'message', content: [{ type: 'output_text', text: 'rich ok' }] }],
+            }),
+        };
+    };
+    try {
+        const events = [];
+        const client = await createClient({
+            config: {
+                model: 'openai/gpt-6.1-terra',
+                baseURL: 'https://poor.test/api/v1',
+                apiKey: 'p',
+                retries: 0,
+                limits: { requestRetries: 0 },
+                backends: [
+                    { baseURL: 'https://poor.test/api/v1', apiKey: 'p' },
+                    { baseURL: 'https://rich.test/api/v1', apiKey: 'r' },
+                ],
+            },
+            env: {},
+            onEvent: (event) => events.push(event),
+        });
+        const first = await client.responses.create({ model: 'openai/gpt-6.1-terra', input: 'hi' });
+        assert.equal(parseResponse(first).text, 'rich ok');
+        const second = await client.responses.create({ model: 'openai/gpt-6.1-terra', input: 'again' });
+        assert.equal(parseResponse(second).text, 'rich ok');
+        assert.equal(calls.filter((call) => call.url.includes('poor.test')).length, 1,
+            'the host without balance is not asked again');
+        assert.equal(calls.filter((call) => call.url.includes('rich.test')).length, 2);
+        const broke = events.filter((event) => event.type === 'host.broke');
+        assert.equal(broke.length, 1);
+        assert.equal(broke[0].backend, 'https://poor.test/api/v1');
+    } finally {
+        globalThis.fetch = original;
+    }
+});
+
 test('a Russian refusal of the model is not a missing route', () => {
     assert.equal(
         responsesRouteUnsupported({ status: 404, message: 'Запрошенная модель не найдена' }),

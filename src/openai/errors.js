@@ -141,6 +141,6 @@ export function outOfCredit(error) {
     if (status === 402) return true;
     const code = String(error?.apiCode ?? '').toLowerCase();
     if (code === 'insufficient_quota' || code === 'billing_hard_limit_reached') return true;
-    return /insufficient\s+balance|insufficient[_ ]quota|no\s+balance|not\s+enough\s+(?:money|credit|balance|funds)|quota\s+(?:is\s+)?exceeded|payment\s+required|не\s+достаточно\s+средств/i
+    return /insufficient\s+(?:balance|funds?|credits?|quota|money)|insufficient[_ ]quota|no\s+balance|not\s+enough\s+(?:money|credit|balance|funds)|quota\s+(?:is\s+)?exceeded|payment\s+required|out\s+of\s+(?:credit|balance|funds|money)|balance\s+is\s+(?:empty|zero|low)|не\s+достаточно\s+(?:средств|денег|баланса)|недостаточно\s+(?:средств|денег|баланса)|баланс\s+[^.]{0,40}(?:нул|пуст|законч|исчерпан)/i
         .test(String(error?.message ?? ''));
 }
