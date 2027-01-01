@@ -188,6 +188,7 @@
   ],
   "license": "MIT",
   "dependencies": {
+    "@danielx/civet": "^0.11.17",
     "@toon-format/toon": "^4.4.0",
     "coffeescript": "^2.7.1",
     "json-6": "^1.1.7",

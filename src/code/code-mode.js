@@ -116,23 +116,25 @@ export const CODE_MODE_LIMITS = Object.freeze({
 });
 
 /** The languages of a program of Code Mode. */
-export const CODE_MODE_LANGUAGES = Object.freeze(['js', 'coffee', 'moonbit']);
+export const CODE_MODE_LANGUAGES = Object.freeze(['js', 'coffee', 'civet', 'moonbit', 'jsox']);
 
 /**
  * Normalize the language of a Code Mode program.
  *
- * `js` (the default), `coffee` / `coffeescript` and `moonbit` / `moon` / `mbt` are the
- * names the model and the config may use. An unknown language stays JavaScript: the
- * program is not silently compiled as another language.
+ * `js` (the default), `coffee` / `coffeescript`, `civet`, `moonbit` / `moon` / `mbt` and
+ * `jsox` are the names the model and the config may use. An unknown language stays
+ * JavaScript: the program is not silently compiled as another language.
  * @param {string|null|undefined} language
- * @returns {'js'|'coffee'|'moonbit'}
+ * @returns {'js'|'coffee'|'civet'|'moonbit'|'jsox'}
  * @exports
  * @ai.hint pure
  */
 export function normalizeCodeModeLanguage(language) {
     const name = String(language ?? '').trim().toLowerCase();
     if (name === 'coffee' || name === 'coffeescript') return 'coffee';
+    if (name === 'civet' || name === 'civetlang') return 'civet';
     if (name === 'moonbit' || name === 'moon' || name === 'mbt') return 'moonbit';
+    if (name === 'jsox' || name === 'js0n') return 'jsox';
     return 'js';
 }
 
@@ -208,8 +210,9 @@ export function createCodeModeSpec(raw = {}) {
         version: CODE_MODE_VERSION,
         code: typeof source.code === 'string' ? source.code : '',
         // The language of the program: `js` (the default), `coffee` (CoffeeScript 2,
-        // compiled to JavaScript before it enters the realm) or `moonbit` (compiled to
-        // JavaScript by the moon toolchain on the host side before it enters the realm).
+        // compiled to JavaScript before it enters the realm), `civet` (Civet, compiled
+        // to JavaScript on the host side), `moonbit` (compiled to JavaScript by the moon
+        // toolchain on the host side) or `jsox` (a JSOX data document parsed and returned).
         language: normalizeCodeModeLanguage(source.language),
         // The catalogue of the tools: the names, and the description of every one of them.
         tools: Array.isArray(source.tools)
@@ -883,6 +886,29 @@ export async function runCodeMode({
         throw new CodeModeError('The program is empty.', { reason: 'no-code' });
     }
     const programLanguage = normalizeCodeModeLanguage(language);
+    if (programLanguage === 'jsox') {
+        // JSOX is a data format, not a language with statements: the program is one
+        // JSOX document, parsed on the host side; its value is the answer of the step.
+        let value = null;
+        try {
+            const loaded = await import('jsox');
+            const JSOX = loaded?.default ?? loaded;
+            value = JSOX.parse(source);
+        } catch (error) {
+            throw new CodeModeError(
+                `The JSOX document is not valid: ${error?.message ?? String(error)}`,
+                { reason: 'syntax', stack: error?.stack ?? null },
+            );
+        }
+        return {
+            ok: true,
+            value: value ?? null,
+            output: '',
+            error: '',
+            reason: 'completed',
+            calls: [],
+        };
+    }
 
     const catalogue = (Array.isArray(tools) ? tools : [])
         .map((item) => (typeof item === 'string'
@@ -1187,6 +1213,37 @@ export async function runCodeMode({
             } catch (error) {
                 throw new CodeModeError(
                     `The CoffeeScript program is not valid: ${error?.message ?? String(error)}`,
+                    { reason: 'syntax', stack: error?.stack ?? null },
+                );
+            }
+        } else if (programLanguage === 'civet') {
+            // Civet is a TypeScript superset in the family of CoffeeScript: the compiler
+            // runs on the host side and the JavaScript of the program enters the realm.
+            // The wrapper gives the implicit return of the last expression and lets the
+            // explicit return and await work.
+            let Civet;
+            try {
+                const loaded = await import('@danielx/civet');
+                Civet = loaded?.default ?? loaded;
+            } catch {
+                throw new CodeModeError(
+                    'The language civet needs the @danielx/civet package, and it is not installed.',
+                    { reason: 'language' },
+                );
+            }
+            if (typeof Civet?.compile !== 'function') {
+                throw new CodeModeError(
+                    'The language civet needs the @danielx/civet package, and it is not installed.',
+                    { reason: 'language' },
+                );
+            }
+            const indented = source.split(/\r?\n/).map((line) => (line ? `  ${line}` : line)).join('\n');
+            try {
+                const compiled = await Civet.compile(`return await (->\n${indented}\n)()`, { js: true });
+                prepared = typeof compiled === 'string' ? compiled : String(compiled?.code ?? '');
+            } catch (error) {
+                throw new CodeModeError(
+                    `The Civet program is not valid: ${error?.message ?? String(error)}`,
                     { reason: 'syntax', stack: error?.stack ?? null },
                 );
             }

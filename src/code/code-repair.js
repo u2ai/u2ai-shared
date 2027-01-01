@@ -80,8 +80,13 @@ export function responseText(raw) {
 export function codeRepairInstructions({ attempt = 2, maxAttempts = CODE_REPAIR_ATTEMPTS, reason = '', language = 'js' } = {}) {
     const name = String(language ?? '').trim().toLowerCase();
     const coffee = name === 'coffee' || name === 'coffeescript';
+    const civet = name === 'civet' || name === 'civetlang';
     const moonbit = name === 'moonbit' || name === 'moon' || name === 'mbt';
-    const programName = moonbit ? 'MoonBit' : (coffee ? 'CoffeeScript 2' : 'JavaScript');
+    const jsox = name === 'jsox' || name === 'js0n';
+    const programName = moonbit ? 'MoonBit'
+        : (coffee ? 'CoffeeScript 2'
+            : (civet ? 'Civet'
+                : (jsox ? 'JSOX' : 'JavaScript')));
     const lines = [
         `You are repairing a ${programName} program that failed to run in a sandbox.`,
         '',
@@ -93,10 +98,22 @@ export function codeRepairInstructions({ attempt = 2, maxAttempts = CODE_REPAIR_
                 '  is the answer as a `String`, tools are called as `call_tool("name", "{json}")`',
                 '  (it awaits), and `@json.parse` / `@json.Json::stringify` read and write JSON.',
             ]
-            : [
-                '- The program is the body of an async function. It may `await`, and it may',
-                '  `return` the answer of the step.',
-            ]),
+            : jsox
+                ? [
+                    '- The program is a JSOX data document (JavaScript Object eXchange): it is parsed',
+                    '  and returned as the answer. It has no statements, no tools and no await; keep it',
+                    '  a single valid JSOX value.',
+                ]
+                : civet
+                    ? [
+                        '- The program is the body of an async function in Civet (compiled to JavaScript',
+                        '  on the host side). It may `await`, and its last expression or explicit `return`',
+                        '  is the answer of the step.',
+                    ]
+                    : [
+                        '- The program is the body of an async function. It may `await`, and it may',
+                        '  `return` the answer of the step.',
+                    ]),
         '- Keep the tools it already uses: they are the tools of this turn, and they are',
         '  the only ones it may call.',
         '- The cause of the failure is below. Fix that cause; do not rewrite the whole',
@@ -130,7 +147,11 @@ export function codeRepairInput({ code = '', reason = '', output = '', error = '
     const name = String(language ?? '').trim().toLowerCase();
     const fence = name === 'coffee' || name === 'coffeescript'
         ? 'coffee'
-        : (name === 'moonbit' || name === 'moon' || name === 'mbt' ? 'moonbit' : 'js');
+        : (name === 'civet' || name === 'civetlang'
+            ? 'civet'
+            : (name === 'moonbit' || name === 'moon' || name === 'mbt'
+                ? 'moonbit'
+                : (name === 'jsox' || name === 'js0n' ? 'jsox' : 'js')));
     const lines = [
         `## The program (attempt ${attempt})`,
         `\`\`\`${fence}`,

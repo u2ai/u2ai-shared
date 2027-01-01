@@ -158,13 +158,68 @@ test('the spec keeps the language of the program, and JavaScript is the default'
     assert.equal(createCodeModeSpec({ code: 'return 1;' }).language, 'js');
     assert.equal(createCodeModeSpec({ language: 'coffee' }).language, 'coffee');
     assert.equal(createCodeModeSpec({ language: 'CoffeeScript' }).language, 'coffee');
+    assert.equal(createCodeModeSpec({ language: 'civet' }).language, 'civet');
+    assert.equal(createCodeModeSpec({ language: 'Civet' }).language, 'civet');
+    assert.equal(createCodeModeSpec({ language: 'jsox' }).language, 'jsox');
+    assert.equal(createCodeModeSpec({ language: 'JSOX' }).language, 'jsox');
     assert.equal(normalizeCodeModeLanguage('js'), 'js');
     assert.equal(normalizeCodeModeLanguage('coffeescript'), 'coffee');
+    assert.equal(normalizeCodeModeLanguage('civet'), 'civet');
     assert.equal(normalizeCodeModeLanguage('moonbit'), 'moonbit');
     assert.equal(normalizeCodeModeLanguage('moon'), 'moonbit');
     assert.equal(normalizeCodeModeLanguage('mbt'), 'moonbit');
+    assert.equal(normalizeCodeModeLanguage('jsox'), 'jsox');
     assert.equal(createCodeModeSpec({ language: 'moonbit' }).language, 'moonbit');
     assert.equal(normalizeCodeModeLanguage('unknown'), 'js');
+});
+
+test('a Civet program runs in the sandbox and calls the tools', async () => {
+    const report = await runCodeModeWorker({
+        spec: {
+            language: 'civet',
+            code: `
+                answer := await tools.read_file({ path: 'note.txt' })
+                { answer, doubled: 21 * 2 }
+            `,
+            tools: [{ name: 'read_file', description: 'reads a file', parameters: null }],
+            timeoutMs: 15_000,
+        },
+        onCall: async ({ name, arguments: args }) => (
+            name === 'read_file' && args.path === 'note.txt' ? 'from civet' : 'other'
+        ),
+    });
+    assert.equal(report.ok, true, report.error ?? '');
+    assert.equal(report.value.answer, 'from civet');
+    assert.equal(report.value.doubled, 42);
+});
+
+test('a Civet syntax error is told as a syntax error of Code Mode', async () => {
+    await assert.rejects(
+        async () => await runCodeMode({
+            language: 'civet',
+            code: 'if (',
+            onCall: async () => 'ok',
+        }),
+        (error) => error instanceof CodeModeError && error.reason === 'syntax' && /Civet/.test(error.message),
+    );
+});
+
+test('a JSOX document is parsed and returned as the value of the step', async () => {
+    const report = await runCodeMode({
+        language: 'jsox',
+        code: "{ note: 'from jsox', list: [1, 2,], big: 9007199254740993n, }",
+    });
+    assert.equal(report.ok, true);
+    assert.equal(report.value.note, 'from jsox');
+    assert.deepEqual(report.value.list, [1, 2]);
+    assert.equal(report.value.big, 9007199254740993n);
+});
+
+test('an invalid JSOX document is a syntax error of Code Mode', async () => {
+    await assert.rejects(
+        async () => await runCodeMode({ language: 'jsox', code: '{ a: [1, 2 }' }),
+        (error) => error instanceof CodeModeError && error.reason === 'syntax' && /JSOX/.test(error.message),
+    );
 });
 
 test('a CoffeeScript program runs in the sandbox with an implicit return', async () => {

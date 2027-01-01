@@ -108,7 +108,7 @@ export function codeModeToolSpec() {
     return {
         type: 'function',
         name: CODE_MODE_TOOL,
-        description: 'Write a program (JavaScript, CoffeeScript 2 or MoonBit) and run it in a sandbox, instead of calling the '
+        description: 'Write a program (JavaScript, CoffeeScript 2, Civet, MoonBit, or a JSOX data document) and run it in a sandbox, instead of calling the '
             + 'tools one by one. The program runs in its own worker with its own realm: it has no '
             + 'process, no require and no network, and it cannot touch the disk by itself — but it '
             + 'may call your tools, and every call travels back to this process, which runs it with '
@@ -136,11 +136,11 @@ export function codeModeToolSpec() {
                 },
                 language: {
                     type: 'string',
-                    enum: ['js', 'coffee', 'moonbit'],
+                    enum: ['js', 'coffee', 'civet', 'moonbit', 'jsox'],
                     description: 'The language of the program: js (the default), coffee '
-                        + '(CoffeeScript 2) or moonbit (MoonBit, compiled to JavaScript on the host '
-                        + 'and run in the sandbox). CoffeeScript and MoonBit are compiled before the '
-                        + 'sandbox runs the program.',
+                        + '(CoffeeScript 2), civet (Civet, compiled to JavaScript), moonbit '
+                        + '(MoonBit, compiled to JavaScript) or jsox (a JSOX data document parsed '
+                        + 'and returned as the answer).',
                 },
                 purpose: {
                     type: 'string',
@@ -197,9 +197,15 @@ export function codeModeInstruction(names = [], { facilities = null } = {}) {
         'travels back to this process, which runs it with your rights and your rules.',
         'The program is JavaScript by default; `language: "coffee"` writes it in CoffeeScript 2,',
         'which is compiled to JavaScript before it runs (the last expression is returned).',
+        '`language: "civet"` writes it in Civet: the body of an async function compiled to',
+        'JavaScript on the host side, with `:=` / `=` declarations, pipes and pattern matching;',
+        'the last expression or an explicit `return` is the answer of the step.',
         '`language: "moonbit"` writes it in MoonBit: the program is the body of an async function',
         'whose answer is a `String`, the tools are called as `call_tool("name", "{json}")`, the',
         'last expression is returned, and `@json.parse` / `@json.Json::stringify` read and write JSON.',
+        '`language: "jsox"` writes a JSOX data document (JavaScript Object eXchange): it is parsed',
+        'on the host side and its value is the answer — it has no statements, no tools and no await.',
+        'The `formats` library can also parse or encode JSON, JSON5, JSON6, JSOX, TOON and YAML.',
         '',
         '```js',
         'const a = await tools.read_file({ path: "a.txt" });',
@@ -621,9 +627,20 @@ export function createCodeModeRunner({
         }
 
         const answer = report.value;
-        const text = answer === null || answer === undefined
-            ? ''
-            : (typeof answer === 'string' ? answer : JSON.stringify(answer, null, 2));
+        let text = '';
+        if (answer !== null && answer !== undefined) {
+            if (typeof answer === 'string') {
+                text = answer;
+            } else {
+                try {
+                    text = JSON.stringify(answer, (key, value) => (
+                        typeof value === 'bigint' ? `${value}n` : value
+                    ), 2);
+                } catch {
+                    text = String(answer);
+                }
+            }
+        }
         const used = report.calls.map((call) => call.name);
         return [
             'The program ran.',
