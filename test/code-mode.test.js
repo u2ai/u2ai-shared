@@ -158,19 +158,85 @@ test('the spec keeps the language of the program, and JavaScript is the default'
     assert.equal(createCodeModeSpec({ code: 'return 1;' }).language, 'js');
     assert.equal(createCodeModeSpec({ language: 'coffee' }).language, 'coffee');
     assert.equal(createCodeModeSpec({ language: 'CoffeeScript' }).language, 'coffee');
+    assert.equal(createCodeModeSpec({ language: 'typescript' }).language, 'typescript');
+    assert.equal(createCodeModeSpec({ language: 'TypeScript' }).language, 'typescript');
+    assert.equal(createCodeModeSpec({ language: 'ts' }).language, 'typescript');
     assert.equal(createCodeModeSpec({ language: 'civet' }).language, 'civet');
     assert.equal(createCodeModeSpec({ language: 'Civet' }).language, 'civet');
     assert.equal(createCodeModeSpec({ language: 'jsox' }).language, 'jsox');
     assert.equal(createCodeModeSpec({ language: 'JSOX' }).language, 'jsox');
     assert.equal(normalizeCodeModeLanguage('js'), 'js');
+    assert.equal(normalizeCodeModeLanguage('typescript'), 'typescript');
+    assert.equal(normalizeCodeModeLanguage('ts'), 'typescript');
+    assert.equal(normalizeCodeModeLanguage('mts'), 'typescript');
+    assert.equal(normalizeCodeModeLanguage('cts'), 'typescript');
     assert.equal(normalizeCodeModeLanguage('coffeescript'), 'coffee');
     assert.equal(normalizeCodeModeLanguage('civet'), 'civet');
     assert.equal(normalizeCodeModeLanguage('moonbit'), 'moonbit');
     assert.equal(normalizeCodeModeLanguage('moon'), 'moonbit');
     assert.equal(normalizeCodeModeLanguage('mbt'), 'moonbit');
+    assert.equal(normalizeCodeModeLanguage('assemblyscript'), 'assemblyscript');
+    assert.equal(normalizeCodeModeLanguage('AssemblyScript'), 'assemblyscript');
+    assert.equal(normalizeCodeModeLanguage('assembly-script'), 'assemblyscript');
+    assert.equal(normalizeCodeModeLanguage('as'), 'assemblyscript');
+    assert.equal(normalizeCodeModeLanguage('blood'), 'blood');
+    assert.equal(normalizeCodeModeLanguage('Blood'), 'blood');
+    assert.equal(normalizeCodeModeLanguage('blood-lang'), 'blood');
     assert.equal(normalizeCodeModeLanguage('jsox'), 'jsox');
     assert.equal(createCodeModeSpec({ language: 'moonbit' }).language, 'moonbit');
+    assert.equal(createCodeModeSpec({ language: 'assemblyscript' }).language, 'assemblyscript');
+    assert.equal(createCodeModeSpec({ language: 'blood' }).language, 'blood');
     assert.equal(normalizeCodeModeLanguage('unknown'), 'js');
+});
+
+test('a TypeScript program runs in the sandbox and calls the tools', async () => {
+    const report = await runCodeModeWorker({
+        spec: {
+            language: 'typescript',
+            code: `
+                interface Note { text: string }
+                type Pair<T> = [T, T];
+                const read: string = await tools.read_file({ path: 'note.txt' });
+                const note: Note = { text: read };
+                const pair: Pair<number> = [20, 22];
+                return { note: note.text, sum: pair[0] + pair[1] } as const;
+            `,
+            tools: [{ name: 'read_file', description: 'reads a file', parameters: null }],
+            timeoutMs: 15_000,
+        },
+        onCall: async ({ name, arguments: args }) => (
+            name === 'read_file' && args.path === 'note.txt' ? 'from typescript' : 'other'
+        ),
+    });
+    assert.equal(report.ok, true, report.error ?? '');
+    assert.equal(report.value.note, 'from typescript');
+    assert.equal(report.value.sum, 42);
+    assert.equal(report.calls.length, 1);
+});
+
+test('TypeScript 7 compiles the syntax that Node type stripping cannot run', async () => {
+    const report = await runCodeMode({
+        language: 'typescript',
+        code: `
+            enum Color { Red = 2, Blue = 4 }
+            namespace Numbers { export const base = 20; }
+            class Box { constructor(public value: number) {} }
+            const box = new Box(Numbers.base + Color.Blue);
+            return box.value + 1;
+        `,
+    });
+    assert.equal(report.ok, true, report.error ?? '');
+    assert.equal(report.value, 25);
+});
+
+test('a TypeScript program that does not compile is a syntax error of Code Mode', async () => {
+    await assert.rejects(
+        async () => await runCodeMode({
+            language: 'typescript',
+            code: 'const value: number = ;',
+        }),
+        (error) => error instanceof CodeModeError && error.reason === 'syntax' && /TypeScript/.test(error.message),
+    );
 });
 
 test('a Civet program runs in the sandbox and calls the tools', async () => {
@@ -295,6 +361,78 @@ test('a MoonBit program that does not compile is a syntax error of Code Mode', a
         assert.ok(error instanceof CodeModeError, 'the error is a CodeModeError');
         assert.equal(error.reason, 'syntax');
         assert.match(error.message, /MoonBit/);
+    }
+});
+
+test('an AssemblyScript program is compiled to WebAssembly and returns its answer', async () => {
+    const report = await runCodeMode({
+        language: 'assemblyscript',
+        code: `
+            export function main(): string {
+                console.log("from assemblyscript");
+                return "answer " + (40 + 2).toString();
+            }
+        `,
+    });
+    assert.equal(report.ok, true, report.error ?? '');
+    assert.equal(report.value, 'answer 42');
+    assert.match(report.output, /from assemblyscript/);
+    const number = await runCodeMode({
+        language: 'assemblyscript',
+        code: 'export function main(): i64 { return 9007199254740993; }',
+    });
+    assert.equal(number.ok, true, number.error ?? '');
+    assert.equal(number.value, 9007199254740993n);
+});
+
+test('an AssemblyScript program that does not compile is a syntax error of Code Mode', async () => {
+    await assert.rejects(
+        async () => await runCodeMode({
+            language: 'assemblyscript',
+            code: 'export function main(): i64 { return ; }',
+        }),
+        (error) => error instanceof CodeModeError && error.reason === 'syntax' && /AssemblyScript/.test(error.message),
+    );
+});
+
+test('a Blood program runs in the sandbox and returns its answer', async (t) => {
+    try {
+        const report = await runCodeMode({
+            language: 'blood',
+            code: `namespace codemode
+
+@export("main")
+pub fn main() -> i64 {
+    40 + 2
+}
+`,
+        });
+        assert.equal(report.ok, true, report.error ?? '');
+        assert.equal(report.value, 42);
+    } catch (error) {
+        if (error instanceof CodeModeError && error.reason === 'language') {
+            t.skip(error.message);
+            return;
+        }
+        throw error;
+    }
+});
+
+test('a Blood program that does not compile is a syntax error of Code Mode', async (t) => {
+    try {
+        await runCodeMode({
+            language: 'blood',
+            code: 'namespace codemode\n\npub fn main( {',
+        });
+        assert.fail('the program must not compile');
+    } catch (error) {
+        if (error instanceof CodeModeError && error.reason === 'language') {
+            t.skip(error.message);
+            return;
+        }
+        assert.ok(error instanceof CodeModeError, 'the error is a CodeModeError');
+        assert.equal(error.reason, 'syntax');
+        assert.match(error.message, /Blood/);
     }
 });
 

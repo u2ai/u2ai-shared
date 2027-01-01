@@ -109,7 +109,7 @@ export function codeModeToolSpec() {
     return {
         type: 'function',
         name: CODE_MODE_TOOL,
-        description: 'Write a program (JavaScript, CoffeeScript 2, Civet, MoonBit, or a JSOX data document) and run it in a sandbox, instead of calling the '
+        description: 'Write a program (JavaScript, TypeScript, CoffeeScript 2, Civet, MoonBit, AssemblyScript, Blood, or a JSOX data document) and run it in a sandbox, instead of calling the '
             + 'tools one by one. The program runs in its own worker with its own realm: it has no '
             + 'process, no require and no network, and it cannot touch the disk by itself — but it '
             + 'may call your tools, and every call travels back to this process, which runs it with '
@@ -137,10 +137,13 @@ export function codeModeToolSpec() {
                 },
                 language: {
                     type: 'string',
-                    enum: ['js', 'coffee', 'civet', 'moonbit', 'jsox'],
-                    description: 'The language of the program: js (the default), coffee '
-                        + '(CoffeeScript 2), civet (Civet, compiled to JavaScript), moonbit '
-                        + '(MoonBit, compiled to JavaScript) or jsox (a JSOX data document parsed '
+                    enum: ['js', 'typescript', 'coffee', 'civet', 'moonbit', 'assemblyscript', 'blood', 'jsox'],
+                    description: 'The language of the program: js (the default), typescript '
+                        + '(TypeScript, native type stripping of Node.js and TypeScript 7.1+ '
+                        + 'for the full syntax), coffee (CoffeeScript 2), civet (Civet, compiled '
+                        + 'to JavaScript), moonbit (MoonBit, compiled to JavaScript), '
+                        + 'assemblyscript (AssemblyScript, compiled to WebAssembly), blood '
+                        + '(Blood, compiled to WebAssembly) or jsox (a JSOX data document parsed '
                         + 'and returned as the answer).',
                 },
                 purpose: {
@@ -196,7 +199,11 @@ export function codeModeInstruction(names = [], { facilities = null } = {}) {
         'You may write a program instead of calling the tools one by one. Call `code_mode` with the',
         'body of an async function; the program runs in a sandbox of its own, and every tool it calls',
         'travels back to this process, which runs it with your rights and your rules.',
-        'The program is JavaScript by default; `language: "coffee"` writes it in CoffeeScript 2,',
+        'The program is JavaScript by default; `language: "typescript"` writes it in TypeScript:',
+        'the body of an async function with types, interfaces, generics, enums and namespaces.',
+        'Erasable TypeScript syntax uses the native type stripping of Node.js, and the rest uses',
+        'the TypeScript 7.1+ compiler; the tools and `await` work as in JavaScript.',
+        '`language: "coffee"` writes it in CoffeeScript 2,',
         'which is compiled to JavaScript before it runs (the last expression is returned).',
         '`language: "civet"` writes it in Civet: the body of an async function compiled to',
         'JavaScript on the host side, with `:=` / `=` declarations, pipes and pattern matching;',
@@ -204,6 +211,12 @@ export function codeModeInstruction(names = [], { facilities = null } = {}) {
         '`language: "moonbit"` writes it in MoonBit: the program is the body of an async function',
         'whose answer is a `String`, the tools are called as `call_tool("name", "{json}")`, the',
         'last expression is returned, and `@json.parse` / `@json.Json::stringify` read and write JSON.',
+        '`language: "assemblyscript"` writes a full AssemblyScript module compiled to WebAssembly:',
+        'export `main()` returning a number or string, and use `console.log` for output. It is for',
+        'pure computation: it has no tools and no await.',
+        '`language: "blood"` writes a full Blood module compiled to WebAssembly with the blood',
+        'toolchain: write `namespace codemode` and an exported `@export("main") pub fn main() -> i64`',
+        'returning a number. It has no host imports, no tools and no await.',
         '`language: "jsox"` writes a JSOX data document (JavaScript Object eXchange): it is parsed',
         'on the host side and its value is the answer — it has no statements, no tools and no await.',
         'The `formats` library can also parse or encode JSON, JSON5, JSON6, JSOX, TOON and YAML.',
@@ -515,7 +528,7 @@ export function createCodeModeRunner({
                 const comment = note
                     ? (language === 'coffee'
                         ? `###\n${note.replace(/###/g, '# # #')}\n###\n\n`
-                        : (language === 'moonbit'
+                        : (language === 'moonbit' || language === 'assemblyscript' || language === 'blood'
                             ? `${note.split(/\r?\n/).map((line) => `// ${line}`).join('\n')}\n\n`
                             : `/*\n${note.replace(/\*\//g, '* /')}\n*/\n\n`))
                     : '';

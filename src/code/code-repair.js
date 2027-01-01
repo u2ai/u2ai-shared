@@ -79,41 +79,69 @@ export function responseText(raw) {
  */
 export function codeRepairInstructions({ attempt = 2, maxAttempts = CODE_REPAIR_ATTEMPTS, reason = '', language = 'js' } = {}) {
     const name = String(language ?? '').trim().toLowerCase();
+    const typescript = name === 'typescript' || name === 'ts' || name === 'mts' || name === 'cts';
     const coffee = name === 'coffee' || name === 'coffeescript';
     const civet = name === 'civet' || name === 'civetlang';
     const moonbit = name === 'moonbit' || name === 'moon' || name === 'mbt';
+    const assemblyscript = name === 'assemblyscript' || name === 'assembly-script' || name === 'assembly' || name === 'as';
+    const blood = name === 'blood' || name === 'bloodlang' || name === 'blood-lang';
     const jsox = name === 'jsox' || name === 'js0n';
-    const programName = moonbit ? 'MoonBit'
-        : (coffee ? 'CoffeeScript 2'
-            : (civet ? 'Civet'
-                : (jsox ? 'JSOX' : 'JavaScript')));
+    let programName = 'JavaScript';
+    if (moonbit) programName = 'MoonBit';
+    else if (assemblyscript) programName = 'AssemblyScript';
+    else if (blood) programName = 'Blood';
+    else if (typescript) programName = 'TypeScript';
+    else if (coffee) programName = 'CoffeeScript 2';
+    else if (civet) programName = 'Civet';
+    else if (jsox) programName = 'JSOX';
+    const rules = moonbit
+        ? [
+            '- The program is the body of `async fn __program() -> String`: the last expression',
+            '  is the answer as a `String`, tools are called as `call_tool("name", "{json}")`',
+            '  (it awaits), and `@json.parse` / `@json.Json::stringify` read and write JSON.',
+        ]
+        : assemblyscript
+            ? [
+                '- The program is a full AssemblyScript module compiled to WebAssembly on the host',
+                '  side. It must export `main()` returning a number or string; `console.log` writes',
+                '  to the output. It is pure computation: it has no tools and no await.',
+            ]
+            : blood
+                ? [
+                    '- The program is a full Blood module compiled to WebAssembly on the host side.',
+                    '  It must contain `namespace codemode` and an exported',
+                    '  `@export("main") pub fn main() -> i64` returning a number. It has no host',
+                    '  imports, no tools and no await.',
+                ]
+                : typescript
+                    ? [
+                        '- The program is the body of an async function in TypeScript: types, interfaces,',
+                        '  generics, enums and namespaces are allowed; native type stripping of Node.js',
+                        '  handles erasable syntax and TypeScript 7.1+ compiles the rest. It may `await`',
+                        '  and `return` the answer of the step, and calls tools as `await tools.name({...})`.',
+                    ]
+                    : jsox
+                        ? [
+                            '- The program is a JSOX data document (JavaScript Object eXchange): it is parsed',
+                            '  and returned as the answer. It has no statements, no tools and no await; keep it',
+                            '  a single valid JSOX value.',
+                        ]
+                        : civet
+                            ? [
+                                '- The program is the body of an async function in Civet (compiled to JavaScript',
+                                '  on the host side). It may `await`, and its last expression or explicit `return`',
+                                '  is the answer of the step.',
+                            ]
+                            : [
+                                '- The program is the body of an async function. It may `await`, and it may',
+                                '  `return` the answer of the step.',
+                            ];
     const lines = [
         `You are repairing a ${programName} program that failed to run in a sandbox.`,
         '',
         '- Answer with **the fixed program and nothing else**: no explanation, no apology,',
         '  no markdown fence, no words before or after the code.',
-        ...(moonbit
-            ? [
-                '- The program is the body of `async fn __program() -> String`: the last expression',
-                '  is the answer as a `String`, tools are called as `call_tool("name", "{json}")`',
-                '  (it awaits), and `@json.parse` / `@json.Json::stringify` read and write JSON.',
-            ]
-            : jsox
-                ? [
-                    '- The program is a JSOX data document (JavaScript Object eXchange): it is parsed',
-                    '  and returned as the answer. It has no statements, no tools and no await; keep it',
-                    '  a single valid JSOX value.',
-                ]
-                : civet
-                    ? [
-                        '- The program is the body of an async function in Civet (compiled to JavaScript',
-                        '  on the host side). It may `await`, and its last expression or explicit `return`',
-                        '  is the answer of the step.',
-                    ]
-                    : [
-                        '- The program is the body of an async function. It may `await`, and it may',
-                        '  `return` the answer of the step.',
-                    ]),
+        ...rules,
         '- Keep the tools it already uses: they are the tools of this turn, and they are',
         '  the only ones it may call.',
         '- The cause of the failure is below. Fix that cause; do not rewrite the whole',
@@ -151,7 +179,15 @@ export function codeRepairInput({ code = '', reason = '', output = '', error = '
             ? 'civet'
             : (name === 'moonbit' || name === 'moon' || name === 'mbt'
                 ? 'moonbit'
-                : (name === 'jsox' || name === 'js0n' ? 'jsox' : 'js')));
+                : (name === 'assemblyscript' || name === 'assembly-script' || name === 'assembly' || name === 'as'
+                    ? 'assemblyscript'
+                    : (name === 'blood' || name === 'bloodlang' || name === 'blood-lang'
+                        ? 'blood'
+                        : (name === 'jsox' || name === 'js0n'
+                            ? 'jsox'
+                            : (name === 'typescript' || name === 'ts' || name === 'mts' || name === 'cts'
+                                ? 'ts'
+                                : 'js'))))));
     const lines = [
         `## The program (attempt ${attempt})`,
         `\`\`\`${fence}`,

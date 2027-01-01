@@ -64,8 +64,9 @@ node scripts/link-packages.mjs
 
 ## The dependencies of the shared package
 
-The shared package needs **five** packages to work: the parsers of the formats —
-`@toon-format/toon`, `lossless-json5`, `lossless-json6`, `jsox`, `yaml`.
+The shared package needs the parsers of the formats — `@toon-format/toon`, `lossless-json5`,
+`lossless-json6`, `jsox`, `yaml` — and the compilers of Code Mode — `@danielx/civet`,
+`coffeescript`, `typescript` 7.1+ and `assemblyscript`.
 
 Everything else is **optional** and loaded lazily, and the facade says honestly what it
 does not have:

@@ -191,10 +191,12 @@
   "dependencies": {
     "@danielx/civet": "^0.11.17",
     "@toon-format/toon": "^4.4.0",
+    "assemblyscript": "^0.28.21",
     "coffeescript": "^2.7.1",
     "jsox": "^1.2.128",
     "lossless-json5": "^4.3.4",
     "lossless-json6": "^4.3.4",
+    "typescript": "^7.1.2",
     "yaml": "^2.9.1"
   },
   "optionalDependencies": {

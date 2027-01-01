@@ -55,6 +55,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { stripTypeScriptTypes } from 'node:module';
 import { createFrame, isFrame } from '../memory/protocol.js';
 import { createRamdiskFileSystem, createSharedByteCache, allocateMemory, RAMDISK_LIMITS } from '../fs/ramdisk.js';
 import { createLibraryBridge } from './code-libraries.js';
@@ -116,24 +117,31 @@ export const CODE_MODE_LIMITS = Object.freeze({
 });
 
 /** The languages of a program of Code Mode. */
-export const CODE_MODE_LANGUAGES = Object.freeze(['js', 'coffee', 'civet', 'moonbit', 'jsox']);
+export const CODE_MODE_LANGUAGES = Object.freeze([
+    'js', 'typescript', 'coffee', 'civet', 'moonbit', 'assemblyscript', 'blood', 'jsox',
+]);
 
 /**
  * Normalize the language of a Code Mode program.
  *
- * `js` (the default), `coffee` / `coffeescript`, `civet`, `moonbit` / `moon` / `mbt` and
- * `jsox` are the names the model and the config may use. An unknown language stays
- * JavaScript: the program is not silently compiled as another language.
+ * `js` (the default), `typescript` / `ts` / `mts` / `cts`, `coffee` / `coffeescript`,
+ * `civet`, `moonbit` / `moon` / `mbt`, `assemblyscript` / `assembly-script` / `assembly` /
+ * `as`, `blood` / `bloodlang` / `blood-lang` and `jsox` are the names the model and the
+ * config may use. An unknown language stays JavaScript: the program is not silently
+ * compiled as another language.
  * @param {string|null|undefined} language
- * @returns {'js'|'coffee'|'civet'|'moonbit'|'jsox'}
+ * @returns {'js'|'typescript'|'coffee'|'civet'|'moonbit'|'assemblyscript'|'blood'|'jsox'}
  * @exports
  * @ai.hint pure
  */
 export function normalizeCodeModeLanguage(language) {
     const name = String(language ?? '').trim().toLowerCase();
+    if (name === 'typescript' || name === 'ts' || name === 'mts' || name === 'cts') return 'typescript';
     if (name === 'coffee' || name === 'coffeescript') return 'coffee';
     if (name === 'civet' || name === 'civetlang') return 'civet';
     if (name === 'moonbit' || name === 'moon' || name === 'mbt') return 'moonbit';
+    if (name === 'assemblyscript' || name === 'assembly-script' || name === 'assembly' || name === 'as') return 'assemblyscript';
+    if (name === 'blood' || name === 'bloodlang' || name === 'blood-lang') return 'blood';
     if (name === 'jsox' || name === 'js0n') return 'jsox';
     return 'js';
 }
@@ -209,10 +217,14 @@ export function createCodeModeSpec(raw = {}) {
     return {
         version: CODE_MODE_VERSION,
         code: typeof source.code === 'string' ? source.code : '',
-        // The language of the program: `js` (the default), `coffee` (CoffeeScript 2,
-        // compiled to JavaScript before it enters the realm), `civet` (Civet, compiled
-        // to JavaScript on the host side), `moonbit` (compiled to JavaScript by the moon
-        // toolchain on the host side) or `jsox` (a JSOX data document parsed and returned).
+        // The language of the program: `js` (the default), `typescript` (TypeScript:
+        // erasable syntax through the native type stripping of Node.js, the full syntax
+        // through TypeScript 7.1+), `coffee` (CoffeeScript 2, compiled to JavaScript
+        // before it enters the realm), `civet` (Civet, compiled to JavaScript on the host
+        // side), `moonbit` (compiled to JavaScript by the moon toolchain on the host
+        // side), `assemblyscript` (compiled to WebAssembly by the assemblyscript compiler),
+        // `blood` (compiled to WebAssembly by the blood toolchain) or `jsox` (a JSOX data
+        // document parsed and returned).
         language: normalizeCodeModeLanguage(source.language),
         // The catalogue of the tools: the names, and the description of every one of them.
         tools: Array.isArray(source.tools)
@@ -693,6 +705,16 @@ const MOONBIT_PKG = `import {
 pkgtype(kind: "executable")
 `;
 
+/** The package manifest of the Blood program of Code Mode. */
+const BLOOD_PACKAGE = `Package {
+    name: "codemode-blood"
+    src: "."
+    entry: "codemode.main"
+    caps: []
+    ffi: Ffi { symbols: ["main"] }
+}
+`;
+
 /**
  * The prelude of the MoonBit program.
  *
@@ -838,6 +860,435 @@ async function compileMoonBitProgram(source) {
         );
     } finally {
         await rm(root, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+/**
+ * Find the Blood toolchain.
+ *
+ * The installer puts it into `~/.blood/bin` (or `%LOCALAPPDATA%/Programs/Blood/bin` on
+ * Windows), which is not always in PATH. The explicit `U2AI_BLOOD_BIN` / `BLOOD_BIN`
+ * wins; then `BLOOD_HOME`; then the default homes; then the bare name, which lets the
+ * system PATH answer.
+ * @returns {string}
+ */
+function bloodBinary() {
+    const explicit = String(process.env.U2AI_BLOOD_BIN ?? process.env.BLOOD_BIN ?? '').trim();
+    if (explicit) return explicit;
+    const exe = process.platform === 'win32' ? 'blood.exe' : 'blood';
+    const candidates = [];
+    if (process.env.BLOOD_HOME) candidates.push(path.join(process.env.BLOOD_HOME, 'bin', exe));
+    candidates.push(path.join(os.homedir(), '.blood', 'bin', exe));
+    if (process.env.LOCALAPPDATA) {
+        candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Blood', 'bin', exe));
+    }
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) return candidate;
+    }
+    return exe;
+}
+
+/**
+ * Run `blood` and collect its output.
+ * @param {string} binary
+ * @param {string[]} args
+ * @param {string} cwd
+ * @param {object} env
+ * @returns {Promise<{ ok: boolean, code: string|number, message: string, output: string }>}
+ */
+function runBloodBuild(binary, args, cwd, env) {
+    return new Promise((resolve) => {
+        execFile(binary, args, {
+            cwd,
+            env,
+            timeout: 120_000,
+            maxBuffer: 8 * 1024 * 1024,
+            windowsHide: true,
+        }, (error, stdout, stderr) => {
+            resolve({
+                ok: !error,
+                code: error?.code ?? 0,
+                message: error?.message ?? '',
+                output: [String(stdout ?? ''), String(stderr ?? '')]
+                    .filter((line) => line.trim())
+                    .join('\n')
+                    .trim(),
+            });
+        });
+    });
+}
+
+/**
+ * Compile a Blood program to WebAssembly on the host side.
+ *
+ * The compiler runs in a temporary package of its own; the generated wasm is read back
+ * and handed to the sandbox. The temporary package is removed in every case.
+ * @param {string} source the Blood module
+ * @returns {Promise<Uint8Array>} the WebAssembly of the program
+ */
+async function compileBloodProgram(source) {
+    const binary = bloodBinary();
+    const env = { ...process.env };
+    if (path.isAbsolute(binary)) {
+        const dir = path.dirname(binary);
+        const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
+        env[key] = `${dir}${path.delimiter}${env[key] ?? ''}`;
+    }
+    const root = await mkdtemp(path.join(os.tmpdir(), 'u2ai-blood-'));
+    try {
+        const wasm = path.join(root, 'program.wasm');
+        await writeFile(path.join(root, 'package.blood'), BLOOD_PACKAGE, 'utf8');
+        await writeFile(path.join(root, 'main.blood'), source, 'utf8');
+        const built = await runBloodBuild(binary, [
+            'build', 'codemode.main',
+            '-o', wasm,
+            '--target', 'wasm32-unknown-unknown',
+            '--emit', 'cdylib',
+        ], root, env);
+        if (!built.ok) {
+            if (built.code === 'ENOENT' || /ENOENT/.test(built.message)) {
+                throw new CodeModeError(
+                    'The language blood needs the blood toolchain, and it is not installed.',
+                    { reason: 'language' },
+                );
+            }
+            throw new CodeModeError(
+                `The Blood program is not valid:\n${built.output || built.message}`,
+                { reason: 'syntax' },
+            );
+        }
+        return await readFile(wasm);
+    } finally {
+        await rm(root, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+/**
+ * Run one Blood program: compile it to WebAssembly, instantiate it without any host
+ * imports, and call its exported `main`. The value it returns is the answer of the step.
+ * @param {string} source
+ * @returns {Promise<unknown>}
+ */
+async function runBloodProgram(source) {
+    const wasm = await compileBloodProgram(source);
+    let module;
+    try {
+        module = await WebAssembly.compile(wasm);
+    } catch (error) {
+        throw new CodeModeError(
+            `The Blood program is not valid: ${error?.message ?? String(error)}`,
+            { reason: 'syntax', stack: error?.stack ?? null },
+        );
+    }
+    const imports = WebAssembly.Module.imports(module);
+    if (imports.length) {
+        throw new CodeModeError(
+            'The Blood program must not import host functions: it runs with no imports.',
+            { reason: 'syntax' },
+        );
+    }
+    let exports;
+    try {
+        ({ exports } = await WebAssembly.instantiate(module, {}));
+        if (typeof exports.__wasm_call_ctors === 'function') exports.__wasm_call_ctors();
+    } catch (error) {
+        throw new CodeModeError(
+            `The Blood program failed: ${error?.message ?? String(error)}`,
+            { reason: 'failed', stack: error?.stack ?? null },
+        );
+    }
+    const main = exports.main ?? exports.code_mode_main;
+    if (typeof main !== 'function') {
+        throw new CodeModeError(
+            'The Blood program must export a main function.',
+            { reason: 'syntax' },
+        );
+    }
+    try {
+        return main();
+    } catch (error) {
+        throw new CodeModeError(
+            `The Blood program failed: ${error?.message ?? String(error)}`,
+            { reason: 'failed', stack: error?.stack ?? null },
+        );
+    }
+}
+
+/**
+ * Compile an AssemblyScript program to WebAssembly on the host side.
+ *
+ * The compiler runs in a temporary directory of its own; the wasm and the raw bindings
+ * are read back and handed to the runner. The temporary directory is removed in every
+ * case.
+ * @param {string} source the AssemblyScript module
+ * @returns {Promise<{ wasm: Uint8Array, bindings: string }>}
+ */
+async function compileAssemblyScriptProgram(source) {
+    let asc;
+    try {
+        const loaded = await import('assemblyscript/asc');
+        asc = loaded?.default ?? loaded;
+    } catch {
+        throw new CodeModeError(
+            'The language assemblyscript needs the assemblyscript package, and it is not installed.',
+            { reason: 'language' },
+        );
+    }
+    if (typeof asc?.main !== 'function') {
+        throw new CodeModeError(
+            'The language assemblyscript needs the assemblyscript package, and it is not installed.',
+            { reason: 'language' },
+        );
+    }
+    const root = await mkdtemp(path.join(os.tmpdir(), 'u2ai-assemblyscript-'));
+    try {
+        const entry = path.join(root, 'program.ts');
+        const wasm = path.join(root, 'program.wasm');
+        const bindings = path.join(root, 'program.js');
+        await writeFile(entry, source, 'utf8');
+        let result;
+        try {
+            result = await asc.main([
+                entry,
+                '--outFile', wasm,
+                '--bindings', 'raw',
+                '--exportRuntime',
+                '--optimize',
+            ]);
+        } catch (error) {
+            throw new CodeModeError(
+                `The AssemblyScript program is not valid: ${error?.message ?? String(error)}`,
+                { reason: 'syntax', stack: error?.stack ?? null },
+            );
+        }
+        if (result?.error) {
+            const message = [String(result.stderr ?? ''), String(result.stdout ?? '')]
+                .filter((line) => line.trim())
+                .join('\n')
+                .trim() || String(result.error?.message ?? result.error);
+            throw new CodeModeError(
+                `The AssemblyScript program is not valid:\n${message}`,
+                { reason: 'syntax' },
+            );
+        }
+        return {
+            wasm: await readFile(wasm),
+            bindings: await readFile(bindings, 'utf8'),
+        };
+    } finally {
+        await rm(root, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+/**
+ * Run one AssemblyScript program: compile it to WebAssembly, adapt its exports through
+ * the raw bindings generated by `asc`, instantiate it with only the console and abort
+ * bridge, and call its exported `main`. The value it returns is the answer of the step.
+ * @param {string} source
+ * @param {{ out: (line: string) => void, err: (line: string) => void }} io
+ * @returns {Promise<unknown>}
+ */
+async function runAssemblyScriptProgram(source, { out, err }) {
+    const { wasm, bindings } = await compileAssemblyScriptProgram(source);
+    let module;
+    try {
+        module = await WebAssembly.compile(wasm);
+    } catch (error) {
+        throw new CodeModeError(
+            `The AssemblyScript program is not valid: ${error?.message ?? String(error)}`,
+            { reason: 'syntax', stack: error?.stack ?? null },
+        );
+    }
+    const text = (args) => args.map((item) => String(item)).join(' ');
+    const programConsole = Object.freeze({
+        log: (...args) => out(text(args)),
+        info: (...args) => out(text(args)),
+        debug: (...args) => out(text(args)),
+        warn: (...args) => err(text(args)),
+        error: (...args) => err(text(args)),
+    });
+    const context = vm.createContext({
+        WebAssembly,
+        console: programConsole,
+    }, {
+        name: 'code-mode:assemblyscript',
+        codeGeneration: { strings: false, wasm: false },
+    });
+    const script = bindings
+        .replace(/^export\s+/gm, '')
+        .replaceAll('Object.create(globalThis)', '{}');
+    let instantiate;
+    try {
+        instantiate = vm.runInContext(
+            `(function () {\n${script}\nreturn instantiate;\n})()`,
+            context,
+            { filename: 'code-mode:assemblyscript-bindings.js' },
+        );
+    } catch (error) {
+        throw new CodeModeError(
+            `The AssemblyScript program is not valid: ${error?.message ?? String(error)}`,
+            { reason: 'syntax', stack: error?.stack ?? null },
+        );
+    }
+    let exports;
+    try {
+        exports = await instantiate(module, {});
+    } catch (error) {
+        throw new CodeModeError(
+            `The AssemblyScript program failed: ${error?.message ?? String(error)}`,
+            { reason: 'failed', stack: error?.stack ?? null },
+        );
+    }
+    const main = exports?.main ?? exports?._start;
+    if (typeof main !== 'function') {
+        throw new CodeModeError(
+            'The AssemblyScript program must export a main function.',
+            { reason: 'syntax' },
+        );
+    }
+    try {
+        return main();
+    } catch (error) {
+        throw new CodeModeError(
+            `The AssemblyScript program failed: ${error?.message ?? String(error)}`,
+            { reason: 'failed', stack: error?.stack ?? null },
+        );
+    }
+}
+
+/**
+ * Format one diagnostic of the native TypeScript 7 API into one line.
+ * @param {object} diagnostic
+ * @param {object} sync the sync API namespace
+ * @returns {string}
+ */
+function typeScriptDiagnosticLine(diagnostic, sync) {
+    const line = diagnostic?.startPosition?.line;
+    const character = diagnostic?.startPosition?.character;
+    const where = Number.isInteger(line) && Number.isInteger(character)
+        ? `${line + 1}:${character + 1} `
+        : '';
+    let message = '';
+    try {
+        message = String(sync?.flattenDiagnosticMessage?.(diagnostic) ?? '');
+    } catch {
+        message = '';
+    }
+    if (!message) {
+        message = String(diagnostic?.text ?? diagnostic?.messageText ?? diagnostic?.message
+            ?? `TypeScript error TS${diagnostic?.code ?? 'unknown'}`);
+    }
+    return `${where}${message}`.trim();
+}
+
+/**
+ * Compile a TypeScript program of Code Mode to JavaScript on the host side.
+ *
+ * The program is the body of an async function (`__program`). The native type stripping
+ * of Node.js runs first (the same rules as `node file.ts`); when that cannot handle a
+ * feature (enums, namespaces with runtime code, parameter properties, decorators), the
+ * TypeScript 7.1+ compiler (`typescript/sync`) transpiles the same wrapper. The result
+ * enters the sandbox realm as JavaScript, so the program still calls the tools and awaits.
+ * @param {string} source the body of the TypeScript program
+ * @returns {Promise<string>} the JavaScript of the program
+ */
+async function compileTypeScriptProgram(source) {
+    const wrapped = `async function __program() {\n${source}\n}`;
+    let nativeError = null;
+    if (typeof stripTypeScriptTypes === 'function') {
+        try {
+            const stripped = stripTypeScriptTypes(wrapped, {
+                mode: 'strip',
+                sourceUrl: 'code-mode:program.ts',
+            });
+            const prepared = `${stripped}\nreturn await __program();`;
+            try {
+                // Native stripping leaves decorators in place: a parse check catches what
+                // the JavaScript of the realm cannot read, and the compiler below fixes it.
+                new vm.Script(`(async () => {\n${prepared}\n})()`, { filename: 'code-mode:program.js' });
+                return prepared;
+            } catch (error) {
+                nativeError = error;
+            }
+        } catch (error) {
+            nativeError = error;
+        }
+    }
+    let loaded;
+    try {
+        loaded = await import('typescript/sync');
+    } catch (error) {
+        throw new CodeModeError(
+            `The language typescript needs TypeScript 7.1 or newer, and the typescript package is not installed: ${error?.message ?? String(error)}`,
+            { reason: 'language' },
+        );
+    }
+    const sync = loaded?.API ? loaded : loaded?.default;
+    const TypeScriptAPI = sync?.API;
+    if (typeof TypeScriptAPI !== 'function') {
+        throw new CodeModeError(
+            'The language typescript needs TypeScript 7.1 or newer (the sync API of the typescript package).',
+            { reason: 'language' },
+        );
+    }
+    let api;
+    try {
+        api = new TypeScriptAPI();
+    } catch (error) {
+        throw new CodeModeError(
+            `The TypeScript compiler 7.1 or newer is not available: ${error?.message ?? String(error)}`,
+            { reason: 'language', stack: error?.stack ?? null },
+        );
+    }
+    try {
+        let result;
+        try {
+            result = api.transpileModule(wrapped, {
+                compilerOptions: {
+                    target: sync.ScriptTarget?.ES2022 ?? 9,
+                    module: sync.ModuleKind?.ESNext ?? 99,
+                    experimentalDecorators: true,
+                },
+                fileName: 'code-mode:program.ts',
+                reportDiagnostics: true,
+            });
+        } catch (error) {
+            throw new CodeModeError(
+                `The TypeScript program is not valid: ${error?.message ?? String(error)}`,
+                { reason: 'syntax', stack: error?.stack ?? null },
+            );
+        }
+        const diagnostics = Array.isArray(result?.diagnostics) ? result.diagnostics : [];
+        const errors = diagnostics.filter((item) => item?.category === (sync.DiagnosticCategory?.Error ?? 1));
+        if (errors.length) {
+            throw new CodeModeError(
+                `The TypeScript program is not valid:\n${errors.map((item) => typeScriptDiagnosticLine(item, sync)).join('\n')}`,
+                { reason: 'syntax' },
+            );
+        }
+        const output = String(result?.outputText ?? '');
+        if (!output.trim()) {
+            throw new CodeModeError(
+                `The TypeScript program is not valid: ${nativeError?.message ?? 'the compiler gave no JavaScript.'}`,
+                { reason: 'syntax', stack: nativeError?.stack ?? null },
+            );
+        }
+        const prepared = `${output}\nreturn await __program();`;
+        try {
+            new vm.Script(`(async () => {\n${prepared}\n})()`, { filename: 'code-mode:program.js' });
+        } catch (error) {
+            throw new CodeModeError(
+                `The TypeScript program is not valid: ${error?.message ?? String(error)}`,
+                { reason: 'syntax', stack: error?.stack ?? null },
+            );
+        }
+        return prepared;
+    } finally {
+        try {
+            api.close?.();
+        } catch {
+            // the compiler process is already gone
+        }
     }
 }
 
@@ -1033,6 +1484,33 @@ export async function runCodeMode({
         }
     };
 
+    if (programLanguage === 'assemblyscript' || programLanguage === 'blood') {
+        // The compiled languages run as WebAssembly on the host side of the sandbox.
+        // They are computation-only: a WebAssembly program cannot await an async tool.
+        let answer;
+        try {
+            answer = programLanguage === 'assemblyscript'
+                ? await runAssemblyScriptProgram(source, { out, err })
+                : await runBloodProgram(source);
+        } catch (error) {
+            closed = true;
+            if (error instanceof CodeModeError) throw error;
+            throw new CodeModeError(
+                `The program failed: ${error?.message ?? String(error)}`,
+                { reason: 'failed', stack: error?.stack ?? null },
+            );
+        }
+        closed = true;
+        return {
+            ok: true,
+            value: answer ?? null,
+            output: logs.join('\n'),
+            error: errors.join('\n'),
+            reason: 'completed',
+            calls,
+        };
+    }
+
     const host = {
         catalogue: JSON.stringify(catalogue),
         log: out,
@@ -1192,7 +1670,11 @@ export async function runCodeMode({
     let script;
     try {
         let prepared = source;
-        if (programLanguage === 'coffee') {
+        if (programLanguage === 'typescript') {
+            // TypeScript: the native type stripping of Node.js runs first, and the
+            // TypeScript 7.1+ compiler answers for the syntax that needs generation.
+            prepared = await compileTypeScriptProgram(source);
+        } else if (programLanguage === 'coffee') {
             // CoffeeScript 2 is compiled on the host side, before the realm: the sandbox
             // has no import and no require. The `do ->` wrapper makes the last expression
             // the answer of the program (the implicit return of CoffeeScript), and the
