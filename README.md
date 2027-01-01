@@ -65,7 +65,7 @@ node scripts/link-packages.mjs
 ## The dependencies of the shared package
 
 The shared package needs **five** packages to work: the parsers of the formats —
-`@toon-format/toon`, `json-6`, `json5`, `jsox`, `yaml`.
+`@toon-format/toon`, `lossless-json5`, `lossless-json6`, `jsox`, `yaml`.
 
 Everything else is **optional** and loaded lazily, and the facade says honestly what it
 does not have:

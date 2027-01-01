@@ -65,6 +65,7 @@
     "./code-span": "./src/code/code-span.js",
     "./code-vfs": "./src/code/code-vfs.js",
     "./config-merge": "./src/config/merge.js",
+    "./config-parse": "./src/config/parse.js",
     "./data-urls": "./src/media/data-urls.js",
     "./facility": "./src/fs/facility.js",
     "./formats": "./src/formats/formats.js",
@@ -191,9 +192,9 @@
     "@danielx/civet": "^0.11.17",
     "@toon-format/toon": "^4.4.0",
     "coffeescript": "^2.7.1",
-    "json-6": "^1.1.7",
     "jsox": "^1.2.128",
     "lossless-json5": "^4.3.4",
+    "lossless-json6": "^4.3.4",
     "yaml": "^2.9.1"
   },
   "optionalDependencies": {

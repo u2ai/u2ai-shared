@@ -26,12 +26,13 @@
  *   задача: модель должна сгенерировать нормальный формат, а парсер — честно сказать,
  *   что не разобрал.
  *
- * @depends lossless-json5, json-6, jsox, yaml, @toon-format/toon
+ * @depends lossless-json5, lossless-json6, jsox, yaml, @toon-format/toon
  * @usedBy util/text, openai/responses, agent/tools
- * @exports FORMATS, holdsBigInt, holdsLosslessNumber, parseJson5, stringifyJson, stringifyJson5, parseData, encodeData, bestFormat, detectFormat, formatOf
+ * @exports FORMATS, holdsBigInt, holdsLosslessNumber, parseJson5, parseJson6, stringifyJson, stringifyJson5, stringifyJson6, parseData, encodeData, bestFormat, detectFormat, formatOf
  * @ai.tags house, formats, parse, encode
  * @ai.hint pure
  * @changed 2026-11-29 Универсальный парсер дома: JSON, JSON5, JSON6, JSOX, TOON, YAML.
+ * @changed 2027-01-01 JSON6 читается и пишется через lossless-json6: BigInt и LosslessNumber сохраняются.
  */
 
 import {
@@ -44,7 +45,7 @@ import {
     isSafeNumber,
     isInteger,
 } from 'lossless-json5';
-import JSON6 from 'json-6';
+import { parseJSON6, stringifyJSON6 } from 'lossless-json6';
 import JSOX from 'jsox';
 import YAML from 'yaml';
 import { encode as toonEncode, decode as toonDecode } from '@toon-format/toon';
@@ -63,14 +64,14 @@ function parseJsonNumber(value) {
 }
 
 /**
- * Read one JSON5 number: safe values and special tokens stay regular numbers, a big
- * integer becomes BigInt, and a finite number that no `number` can keep becomes a
+ * Read one loose JSON5/JSON6 number: safe values and special tokens stay regular numbers,
+ * a big integer becomes BigInt, and a finite number that no `number` can keep becomes a
  * `LosslessNumber` with its canonical decimal spelling.
  * @param {string} value the token of the number
  * @returns {number|bigint|LosslessNumber}
  * @ai.hint pure
  */
-function parseJson5Number(value) {
+function parseLooseNumber(value) {
     const raw = String(value);
     let sign = '';
     let unsigned = raw;
@@ -108,7 +109,23 @@ function parseJson5Number(value) {
  */
 export function parseJson5(text) {
     return parseJSON5(text, null, {
-        parseNumber: parseJson5Number,
+        parseNumber: parseLooseNumber,
+        onDuplicateKey: ({ newValue }) => newValue,
+    });
+}
+
+/**
+ * Parse JSON6 without losing big or precise numbers. JSON6 builds on JSON5 and adds
+ * `undefined`, backtick strings and keys, multiline strings, binary/octal/hex numbers,
+ * numeric separators, repeated signs and sparse arrays.
+ * @param {string} text
+ * @returns {unknown}
+ * @exports
+ * @ai.hint pure
+ */
+export function parseJson6(text) {
+    return parseJSON6(text, null, {
+        parseNumber: parseLooseNumber,
         onDuplicateKey: ({ newValue }) => newValue,
     });
 }
@@ -141,6 +158,18 @@ export function stringifyJson5(value, { space = 2, quote = null } = {}) {
 }
 
 /**
+ * Write a value as JSON6, keeping BigInt and LosslessNumber as themselves.
+ * @param {unknown} value
+ * @param {{ space?: number|string|null }} [options]
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function stringifyJson6(value, { space = 2 } = {}) {
+    return stringifyJSON6(value, null, space);
+}
+
+/**
  * The formats of the house, from the strictest to the loosest.
  *
  * Порядок важен: он же — порядок проб. Строгий JSON разбирает меньше всего, и потому
@@ -166,7 +195,7 @@ export const FORMATS = Object.freeze([
         name: 'json5',
         parse: (text) => parseJson5(text),
     },
-    { name: 'json6', parse: (text) => JSON6.parse(text) },
+    { name: 'json6', parse: (text) => parseJson6(text) },
     { name: 'jsox', parse: (text) => JSOX.parse(text) },
     { name: 'toon', parse: (text) => toonDecode(text) },
     { name: 'yaml', parse: (text) => YAML.parse(text) },
@@ -175,9 +204,9 @@ export const FORMATS = Object.freeze([
 /**
  * Whether a value holds a BigInt anywhere inside it.
  *
- * JSON6, YAML and TOON cannot keep a BigInt: they either drop the field or turn the
- * number into a float and lose precision. JSON and JSON5 (through `lossless-json5`) and
- * JSOX transport BigInt as itself.
+ * YAML and TOON cannot keep a BigInt: they either drop the field or turn the
+ * number into a float and lose precision. JSON and JSON5 (through `lossless-json5`),
+ * JSON6 (through `lossless-json6`) and JSOX transport BigInt as itself.
  * @param {unknown} value
  * @returns {boolean}
  * @exports
@@ -190,7 +219,8 @@ export function holdsBigInt(value) {
 /**
  * Whether a value holds a `LosslessNumber` (a number that no `number` can keep).
  *
- * Only JSON and JSON5 (through `lossless-json5`) keep such a value as itself.
+ * Only JSON, JSON5 (through `lossless-json5`) and JSON6 (through `lossless-json6`)
+ * keep such a value as itself.
  * @param {unknown} value
  * @returns {boolean}
  * @exports
@@ -222,10 +252,10 @@ function holdsValue(value, predicate) {
 }
 
 /** The writers that keep BigInt as itself. */
-const BIGINT_FORMATS = new Set(['json', 'json5', 'jsox']);
+const BIGINT_FORMATS = new Set(['json', 'json5', 'json6', 'jsox']);
 
 /** The writers that keep a LosslessNumber as itself. */
-const LOSSLESS_FORMATS = new Set(['json', 'json5']);
+const LOSSLESS_FORMATS = new Set(['json', 'json5', 'json6']);
 
 /**
  * The formats that can write.
@@ -240,7 +270,7 @@ const LOSSLESS_FORMATS = new Set(['json', 'json5']);
 export const WRITERS = Object.freeze([
     { name: 'toon', encode: (value) => toonEncode(value) },
     { name: 'json5', encode: (value) => stringifyJson5(value, { space: 2 }) },
-    { name: 'json6', encode: (value) => JSON6.stringify(value, null, 2) },
+    { name: 'json6', encode: (value) => stringifyJson6(value, { space: 2 }) },
     { name: 'jsox', encode: (value) => JSOX.stringify(value, null, 2) },
     { name: 'yaml', encode: (value) => YAML.stringify(value) },
     { name: 'json', encode: (value) => stringifyJson(value, { space: 2 }) },
@@ -400,7 +430,7 @@ export function encodeData(value, format = 'json') {
             ok: false,
             text: '',
             format: name,
-            error: `The format ${name} cannot keep lossless numbers as themselves; use json or json5.`,
+            error: `The format ${name} cannot keep lossless numbers as themselves; use json, json5 or json6.`,
         };
     }
     if (bigInt && !BIGINT_FORMATS.has(name)) {
@@ -408,7 +438,7 @@ export function encodeData(value, format = 'json') {
             ok: false,
             text: '',
             format: name,
-            error: `The format ${name} cannot keep BigInt values as themselves; use json, json5 or jsox.`,
+            error: `The format ${name} cannot keep BigInt values as themselves; use json, json5, json6 or jsox.`,
         };
     }
     try {
